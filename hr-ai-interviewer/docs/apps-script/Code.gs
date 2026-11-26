@@ -54,6 +54,48 @@ const DOCUMENTS_DRIVE_FOLDER_NAME = "HR AI Interviewer — Generated Documents";
 const DOCUMENTS_TAB = "Generated Documents";
 const DOCUMENTS_HEADERS = ["ID", "Document type", "Name", "Generated at", "Word (.docx)", "PDF", "All field values"];
 
+// Annual KRA + self-appraisal forms (the app's Appraisals tab). Two tabs: one row per person for
+// HR to track and filter, and a detail tab with one row per scored line so the actual KRAs,
+// evidence and both sides' scores are readable in the Sheet without opening the app. The summary
+// row also carries a JSON column the app reads back to rebuild a form after a restart — the
+// backend keeps appraisals in memory only as a cache, so this Sheet is the real storage.
+const APPRAISALS_TAB = "Appraisals";
+const APPRAISAL_HEADERS = [
+  "ID",
+  "Review period",
+  "Employee",
+  "Employee code",
+  "Designation",
+  "Department",
+  "Reporting head",
+  "Email",
+  "Is manager",
+  "Status",
+  "Self score (/100)",
+  "Reporting head score (/100)",
+  "Extra initiatives",
+  "Reporting head remarks",
+  "Created at",
+  "Submitted at",
+  "Reviewed at",
+  "Data (do not edit)",
+];
+const APPRAISAL_DETAILS_TAB = "Appraisal Details";
+const APPRAISAL_DETAIL_HEADERS = [
+  "Appraisal ID",
+  "Review period",
+  "Employee",
+  "Department",
+  "Section",
+  "Point / KRA",
+  "Max score",
+  "Self score",
+  "What I did",
+  "Self remarks",
+  "Reporting head score",
+  "Reporting head remarks",
+];
+
 const HEADERS = [
   "Candidate",
   "Phone",
@@ -100,6 +142,7 @@ function doPost(e) {
     if (action === "clearCallback") return clearCallback(body.callbackId);
     if (action === "saveGeneratedDocument") return saveGeneratedDocument(body.document || {});
     if (action === "convertDocxToPdf") return handleConvertDocxToPdf(body);
+    if (action === "saveAppraisal") return saveAppraisal(body.appraisal || {});
     if (action === "logCall") return logCall(body.row || {});
     // A *recognized-but-unhandled* action used to silently fall through to logCall(body.row || {})
     // here, which — since body.row is undefined for every action added after logCall — appended a
@@ -415,7 +458,185 @@ function doGet(e) {
     return jsonResponse({ ok: true, callbacks });
   }
 
+  if (params.action === "listAppraisals") {
+    if (params.secret !== SECRET) {
+      return jsonResponse({ ok: false, error: "Unauthorized" });
+    }
+    return listAppraisals();
+  }
+
   return jsonResponse({ ok: true, message: "HR interviewer logging endpoint is live." });
+}
+
+function getAppraisalsSheet() {
+  return sheetWithHeaders_(APPRAISALS_TAB, APPRAISAL_HEADERS);
+}
+
+function getAppraisalDetailsSheet() {
+  return sheetWithHeaders_(APPRAISAL_DETAILS_TAB, APPRAISAL_DETAIL_HEADERS);
+}
+
+// Shared tab bootstrap: create the tab with its header row the first time, and leave an existing
+// one alone (never rewrite a header row — a sheet HR has already filtered or added columns to
+// must keep working).
+function sheetWithHeaders_(tabName, headers) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function findRowById_(sheet, id) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]) === String(id)) return i + 2;
+  }
+  return null;
+}
+
+// Upsert by ID, so the same appraisal being saved on create, on submit and again on review
+// updates one row rather than appending three.
+function saveAppraisal(a) {
+  if (!a.id) return jsonResponse({ ok: false, error: "appraisal.id is required" });
+
+  const sheet = getAppraisalsSheet();
+  const existingRow = findRowById_(sheet, a.id);
+
+  if (a.deleted) {
+    if (existingRow) sheet.deleteRow(existingRow);
+    clearAppraisalDetails_(a.id);
+    return jsonResponse({ ok: true });
+  }
+
+  const values = [
+    a.id,
+    a.cycle || "",
+    a.employeeName || "",
+    a.employeeCode || "",
+    a.designation || "",
+    a.department || "",
+    a.reportingHead || "",
+    a.email || "",
+    a.isManager ? "Yes" : "No",
+    a.status || "",
+    appraisalOverall_(a, "selfScore"),
+    appraisalOverall_(a, "managerScore"),
+    a.extraInitiatives || "",
+    a.managerOverallRemarks || "",
+    a.createdAt || "",
+    a.submittedAt || "",
+    a.reviewedAt || "",
+    JSON.stringify(a),
+  ];
+
+  if (existingRow) {
+    sheet.getRange(existingRow, 1, 1, values.length).setValues([values]);
+  } else {
+    sheet.appendRow(values);
+  }
+
+  writeAppraisalDetails_(a);
+  return jsonResponse({ ok: true });
+}
+
+// Average of the sections the person actually has, matching the backend's own overallTotal — a
+// manager filling a third form shouldn't score 150 out of 100.
+function appraisalOverall_(a, key) {
+  const sections = a.sections || {};
+  const totals = [];
+  Object.keys(sections).forEach(function (sectionId) {
+    const rows = sections[sectionId] || [];
+    const scored = rows.filter(function (r) {
+      return typeof r[key] === "number";
+    });
+    if (scored.length) {
+      totals.push(
+        scored.reduce(function (sum, r) {
+          return sum + r[key];
+        }, 0)
+      );
+    }
+  });
+  if (!totals.length) return "";
+  const avg =
+    totals.reduce(function (x, y) {
+      return x + y;
+    }, 0) / totals.length;
+  return Math.round(avg * 100) / 100;
+}
+
+function clearAppraisalDetails_(id) {
+  const sheet = getAppraisalDetailsSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return sheet;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0]) === String(id)) sheet.deleteRow(i + 2);
+  }
+  return sheet;
+}
+
+// Rewritten wholesale for this appraisal on every save: the employee can add or remove KRA rows
+// between a draft and a submit, so patching row by row would leave orphans behind.
+function writeAppraisalDetails_(a) {
+  const sheet = clearAppraisalDetails_(a.id);
+  const sections = a.sections || {};
+  const sectionLabels = { kra: "KRA", formA: "Form A — Self Appraisal", formB: "Form B — Team Leader" };
+  const rows = [];
+
+  Object.keys(sections).forEach(function (sectionId) {
+    (sections[sectionId] || []).forEach(function (r) {
+      rows.push([
+        a.id,
+        a.cycle || "",
+        a.employeeName || "",
+        a.department || "",
+        sectionLabels[sectionId] || sectionId,
+        r.title || "",
+        r.weightage === null || r.weightage === undefined ? "" : r.weightage,
+        r.selfScore === null || r.selfScore === undefined ? "" : r.selfScore,
+        r.whatIDid || "",
+        r.selfRemarks || "",
+        r.managerScore === null || r.managerScore === undefined ? "" : r.managerScore,
+        r.managerRemarks || "",
+      ]);
+    });
+  });
+
+  if (rows.length) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, APPRAISAL_DETAIL_HEADERS.length).setValues(rows);
+  }
+}
+
+// The app reads every appraisal back from here after a restart. Only the JSON column is parsed —
+// the readable columns are for HR, and a stray edit to one of them must never corrupt a form.
+function listAppraisals() {
+  const sheet = getAppraisalsSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return jsonResponse({ ok: true, appraisals: [] });
+
+  const dataColumn = APPRAISAL_HEADERS.length;
+  const values = sheet.getRange(2, dataColumn, lastRow - 1, 1).getValues();
+  const appraisals = [];
+  values.forEach(function (row) {
+    const raw = row[0];
+    if (!raw) return;
+    try {
+      appraisals.push(JSON.parse(raw));
+    } catch (err) {
+      // One unparseable row must not take down everyone else's appraisal.
+    }
+  });
+  return jsonResponse({ ok: true, appraisals: appraisals });
 }
 
 function jsonResponse(obj) {

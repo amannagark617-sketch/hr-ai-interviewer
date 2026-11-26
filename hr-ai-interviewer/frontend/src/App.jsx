@@ -7,6 +7,8 @@ import Calls from "./pages/Calls.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import Documents from "./pages/Documents.jsx";
 import AiAssistant from "./pages/AiAssistant.jsx";
+import Appraisals from "./pages/Appraisals.jsx";
+import AppraisalForm from "./pages/AppraisalForm.jsx";
 
 const iconBtnStyle = {
   display: "flex",
@@ -34,8 +36,21 @@ const tabStyle = (active) => ({
   boxShadow: active ? "0 1px 3px rgba(33,31,28,0.08)" : "none",
 });
 
+// An "?appraisal=<token>" link is an ordinary employee opening their own appraisal form, not HR
+// using the app. Read once at module load rather than on every render: the whole app below —
+// header, tabs, candidate pipeline — is skipped for them, so this is a routing decision, not UI
+// state. Deliberately a query parameter rather than a path, so the link works on any host this
+// frontend is deployed to without server-side rewrite rules.
+const appraisalToken = new URLSearchParams(window.location.search).get("appraisal");
+
 export default function App() {
-  const [step, setStep] = useState("home"); // "home" | "setup" | "results" | "calls" | "dashboard" | "documents" | "ai-assistant"
+  if (appraisalToken) return <AppraisalForm token={appraisalToken} />;
+
+  return <HrApp />;
+}
+
+function HrApp() {
+  const [step, setStep] = useState("home"); // "home" | "setup" | "results" | "calls" | "dashboard" | "documents" | "ai-assistant" | "appraisals"
   const [logoOk, setLogoOk] = useState(true);
   const [jd, setJd] = useState("");
   const [candidates, setCandidates] = useState([]);
@@ -133,6 +148,7 @@ export default function App() {
           <button style={tabStyle(step === "dashboard")} onClick={() => setStep("dashboard")}>Dashboard</button>
           <button style={tabStyle(step === "documents")} onClick={() => setStep("documents")}>Documents</button>
           <button style={tabStyle(step === "ai-assistant")} onClick={() => setStep("ai-assistant")}>AI Assistant</button>
+          <button style={tabStyle(step === "appraisals")} onClick={() => setStep("appraisals")}>Appraisals</button>
         </div>
       </header>
 
@@ -153,6 +169,7 @@ export default function App() {
       {step === "dashboard" && <Dashboard />}
       {step === "documents" && <Documents />}
       {step === "ai-assistant" && <AiAssistant />}
+      {step === "appraisals" && <Appraisals />}
     </div>
   );
 }

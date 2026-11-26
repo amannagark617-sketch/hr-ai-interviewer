@@ -11,6 +11,7 @@ import { dashboardRouter } from "./routes/dashboard.js";
 import { documentsRouter } from "./routes/documents.js";
 import { brandingRouter } from "./routes/branding.js";
 import { aiAssistantRouter } from "./routes/aiAssistant.js";
+import { appraisalsRouter } from "./routes/appraisals.js";
 import { attachCallBridge } from "./ws/callBridge.js";
 import { startCallbackScheduler, checkDueCallbacksSoon } from "./services/callbackScheduler.js";
 import { closeBrowser } from "./services/docxToPdf.js";
@@ -41,6 +42,7 @@ app.use("/api/dashboard", dashboardRouter);
 app.use("/api/documents", documentsRouter);
 app.use("/api/branding", brandingRouter);
 app.use("/api/ai-assistant", aiAssistantRouter);
+app.use("/api/appraisals", appraisalsRouter);
 
 const server = http.createServer(app);
 attachCallBridge(server);

@@ -105,6 +105,19 @@ export const api = {
     return res.text();
   },
 
+  // Annual KRA / self-appraisal cycle. The three form endpoints below are the ones an ordinary
+  // employee hits from their private link — they take a token in the path and need no login,
+  // which is the whole reason the feature gets used at all (see pages/AppraisalForm.jsx).
+  listAppraisals: () => request("/appraisals"),
+  createAppraisals: (cycle, employees) =>
+    request("/appraisals", { method: "POST", body: JSON.stringify({ cycle, employees }) }),
+  deleteAppraisal: (id) => request(`/appraisals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getAppraisalForm: (token) => request(`/appraisals/form/${encodeURIComponent(token)}`),
+  saveAppraisalDraft: (token, payload) =>
+    request(`/appraisals/form/${encodeURIComponent(token)}/draft`, { method: "PUT", body: JSON.stringify(payload) }),
+  submitAppraisal: (token, payload) =>
+    request(`/appraisals/form/${encodeURIComponent(token)}/submit`, { method: "POST", body: JSON.stringify(payload) }),
+
   // The Home page's banner image — a single shared image, not per-user, stored server-side (see
   // backend/src/routes/branding.js) so everyone who opens the app sees the same one.
   getBranding: () => request("/branding"),

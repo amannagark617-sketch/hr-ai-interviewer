@@ -67,6 +67,7 @@ function createImageModule() {
 // To add another template: drop the .docx into src/templates/ using the same "[Placeholder]"
 // bracket style as the others, then add one entry here.
 export const DOCUMENT_TEMPLATES = [
+  { id: "job-description", name: "Job Description", file: "job-description.docx" },
   { id: "offer-letter", name: "Offer Letter", file: "offer-letter.docx" },
   { id: "appointment-letter", name: "Appointment Letter", file: "appointment-letter.docx" },
   { id: "confirmation-letter", name: "Confirmation Letter", file: "confirmation-letter.docx" },
@@ -132,6 +133,20 @@ function openTemplate(templateId) {
 const DEFAULT_MAX_LENGTH = 80;
 
 const FIELD_CHAR_LIMITS = {
+  // A JD's body fields are real prose — responsibilities and skills are whole bullet lists, and
+  // capping them at the 80-character default would cut a job description off mid-word.
+  "job-description": {
+    "Job Brief": 1200,
+    "Key Responsibilities": 2500,
+    "Skills Required": 1500,
+    "Qualification": 800,
+    "What We Offer": 1000,
+    "How To Apply": 600,
+    "Salary Range": 120,
+    "Working Days and Hours": 120,
+    "Experience Required": 120,
+    "Location": 200,
+  },
   "experience-letter": {
     "Responsibility 1 – factual, role-based": 90,
     "Responsibility 2 – factual, role-based": 90,
@@ -153,9 +168,42 @@ const FIELD_CHAR_LIMITS = {
 // typed straight into the .docx, which meant HR couldn't ever put a real figure there; they're
 // real [placeholders] now, and this is what an untouched (blank) one still prints, so a letter
 // that doesn't use them looks exactly as before. Keyed templateId -> field key -> default text.
+// The Job Description's own defaults. A JD with a blank "Working days" or "How to apply" line is
+// worse than useless — it's the exact gap that made the old emailed Word JD unusable (no contact
+// anywhere on it, so a candidate who wanted the job had no way to say so). Every field here is
+// one whose answer is the same for nearly every role, so HR only types the handful that genuinely
+// differ and a half-filled form still produces a complete, sendable document.
+//
+// Salary Range deliberately has a weak default rather than a confident-sounding one: a stated pay
+// band is the single biggest driver of applications on Naukri/Apna, so "To be discussed during
+// the interview" is meant to look like the placeholder it is and prompt HR to replace it.
+const JOB_DESCRIPTION_DEFAULTS = {
+  "Employment Type": "Full-time, permanent",
+  "Experience Required": "As per role requirement",
+  "Salary Range": "To be discussed during the interview",
+  "Working Days and Hours": "Monday to Saturday, 9:30 AM to 6:30 PM",
+  "Qualification": "Graduate in any discipline. Relevant experience is valued over a specific degree.",
+  "What We Offer":
+    "Provident Fund and ESI as applicable; health insurance cover; an annual appraisal with a structured KRA review; and the chance to grow with one of India's leading premium recliner brands.",
+  "How To Apply":
+    "Send your CV to hr@littlenap.in with the job title in the subject line, or WhatsApp it to us. We reply to every application we receive.",
+};
+
+// Fields whose value is a LIST, not a sentence: one responsibility or requirement per line. Every
+// other field in every other template is a single continuous line (a name, a date, an amount), so
+// the frontend strips newlines out of them on principle — a stray hard break inside "[Employee
+// Name]" would wreck a letter. A job description is the one document where the opposite is true:
+// "What you will do" is unusable as one run-on paragraph. getTemplateFields marks these with
+// multiline so the form keeps the line breaks, and docxtemplater's linebreaks option (see
+// openTemplate above) turns each one into a real Word line break.
+const MULTILINE_FIELDS = {
+  "job-description": new Set(["Job Brief", "Key Responsibilities", "Skills Required", "Qualification", "What We Offer", "How To Apply"]),
+};
+
 const ZERO_ROWS = ["Conveyance", "Special Allowances", "Medical Allowance", "Bonus", "Employee LWF", "Company LWF"];
 const DASH_ROWS = ["Employee ESIC", "Company ESIC"];
 const FIELD_DEFAULTS = {
+  "job-description": JOB_DESCRIPTION_DEFAULTS,
   "offer-letter": Object.fromEntries([
     ...ZERO_ROWS.flatMap((r) => [[`${r} - Monthly`, "0"], [`${r} - Annual`, "0"]]),
     ...DASH_ROWS.flatMap((r) => [[`${r} - Monthly`, "–"], [`${r} - Annual`, "–"]]),
@@ -211,6 +259,7 @@ export function getTemplateFields(templateId) {
       label: displayLabel(key),
       maxLength: FIELD_CHAR_LIMITS[meta.id]?.[key] ?? DEFAULT_MAX_LENGTH,
       isImage: isImageTag || IMAGE_FIELDS[meta.id]?.has(key) || false,
+      multiline: MULTILINE_FIELDS[meta.id]?.has(key) || false,
       defaultValue: FIELD_DEFAULTS[meta.id]?.[key] ?? "",
     });
   }

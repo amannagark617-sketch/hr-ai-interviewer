@@ -146,7 +146,22 @@ function wrapHtml(bodyHtml) {
   table { border-collapse: collapse; width: 100%; margin: 12px 0 16px; font-size: 10pt; }
   table td, table th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; vertical-align: top; }
   img { max-width: 220px; display: block; margin: 0 auto 14px; }
-  h1, h2, h3 { margin: 0 0 10px; }
+  /* mammoth keeps the document's named heading styles (Heading1/Heading2 become h1/h2) but drops
+     the direct run formatting that goes with them, so a navy 12.5pt section heading arrives here
+     as plain black body-size text. Restoring the brand navy (002060, the same accent every other
+     template uses) and the size step here is what keeps the fallback-rendered PDF like the .docx — Drive's importer, the preferred
+     renderer, honours the direct formatting on its own and never sees this stylesheet. */
+  h1, h2, h3 { margin: 0 0 10px; color: #002060; font-weight: 700; line-height: 1.3; }
+  h1 { font-size: 19pt; color: #2c2c2c; margin: 4px 0 6px; text-align: center; }
+  h2 {
+    font-size: 11.5pt;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin: 20px 0 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #c9d3e4;
+  }
+  h3 { font-size: 12pt; text-transform: uppercase; letter-spacing: 0.3em; margin: 0 0 4px; text-align: center; text-decoration: underline; }
 </style>
 </head>
 <body>${bodyHtml}</body>

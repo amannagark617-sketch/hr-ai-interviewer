@@ -207,7 +207,7 @@ function toSubmitValues(fields, values) {
 // or clause in the source .docx, not a multi-line block) — a manual line break typed into the form
 // would insert a literal hard break into that spot instead of just the ordinary text-wrapping the
 // auto-grow above already handles.
-function AutoTextarea({ value, style, onKeyDown, onChange, ...rest }) {
+function AutoTextarea({ value, style, onKeyDown, onChange, multiline = false, ...rest }) {
   const ref = useRef(null);
   useEffect(() => {
     const el = ref.current;
@@ -216,7 +216,10 @@ function AutoTextarea({ value, style, onKeyDown, onChange, ...rest }) {
     el.style.height = `${el.scrollHeight}px`;
   }, [value]);
   const handleKeyDown = (e) => {
-    if (e.key === "Enter") e.preventDefault();
+    // A Job Description's "What you will do" is a list — one responsibility per line — so Enter
+    // has to work there. Every other field in every template is a single continuous line (a name,
+    // a date, an amount), where a hard break would wreck the letter, so Enter stays blocked.
+    if (e.key === "Enter" && !multiline) e.preventDefault();
     onKeyDown?.(e);
   };
   // Blocking Enter only stops someone TYPING a line break — pasted text (e.g. copied out of
@@ -224,7 +227,7 @@ function AutoTextarea({ value, style, onKeyDown, onChange, ...rest }) {
   // firing a keydown, so a paste could still sneak a hard break into a field every template
   // treats as one continuous line. Stripped here too, not just at the keyboard.
   const handleChange = (e) => {
-    if (/[\r\n]/.test(e.target.value)) {
+    if (!multiline && /[\r\n]/.test(e.target.value)) {
       e.target.value = e.target.value.replace(/[\r\n]+/g, " ");
     }
     onChange?.(e);
@@ -477,9 +480,11 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
   return (
     <AutoTextarea
       value={value || ""}
+      multiline={field.multiline}
       onChange={(e) => setField(field.key, e.target.value)}
       onBlur={() => onFieldBlur(field, forceMoney)}
       maxLength={field.maxLength}
+      placeholder={field.defaultValue || (field.multiline ? "One point per line" : undefined)}
       style={style}
     />
   );

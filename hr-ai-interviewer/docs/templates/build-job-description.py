@@ -17,21 +17,25 @@ import zipfile
 
 SRC, OUT, LOGO = sys.argv[1], sys.argv[2], sys.argv[3]
 
+# Type scale and palette are measured off the letters themselves (Increment Letter is the
+# reference HR supplied): Sylfaen throughout, body at 10.5pt, every table cell a step down at
+# 9pt, the document title at 14pt in letter-spaced navy with a short rule under it. Nothing in
+# this file is invented - each value below appears in the existing letters.
 FONT = 'Sylfaen'
-SZ_BODY = '21'      # 10.5pt
-SZ_SMALL = '17'     # 8.5pt
-SZ_META = '19'      # 9.5pt
-SZ_HEAD = '25'      # 12.5pt section heading
-SZ_TITLE = '40'     # 20pt job title
-# The house palette, taken from the existing letters (offer/appointment/confirmation all use
-# exactly these): navy headings and table bars, near-black body ink, grey meta text, and the pale
-# blue wash on panels. Nothing here is invented for this document.
-NAVY = '002060'    # headings, labels, rules
-BAR = '1F3864'     # the darker navy a table's header row is filled with
+SZ_BODY = '21'      # 10.5pt - body paragraphs
+SZ_CELL = '18'      # 9pt    - everything inside a table, as in the compensation break-up
+SZ_META = '18'      # 9pt    - the meta line under the job title
+SZ_SMALL = '16'     # 8pt    - the masthead tagline and footer line
+SZ_HEAD = '22'      # 11pt   - section heading
+SZ_DOCTITLE = '28'  # 14pt   - "JOB DESCRIPTION", matching "INCREMENT LETTER"
+SZ_TITLE = '26'     # 13pt   - the role name
+NAVY = '002060'    # the document title and section headings
+BAR = '1F3864'     # a table's header row fill, white bold caps on top
+LABEL = 'D5DCE4'   # the pale blue-grey a label column / sub-header bar is filled with
+CALLOUT = 'DEEAF6' # the lighter blue of the letters' highlight box
 INK = '2C2C2C'     # body text
-GREY = '555555'    # meta / secondary lines
-FAINT = 'F4F7FB'   # pale blue panel wash
-RULE = 'D5DCE4'    # table borders
+GREY = '525252'    # secondary lines and table labels
+RULE = 'BFBFBF'    # table borders
 
 # Relationship ids that already exist in confirmation-letter.docx and are reused as-is:
 #   rId8  -> the AmbitionBox hyperlink        rId9 -> media/image2.png (the 4.7 rating badge)
@@ -173,17 +177,21 @@ def tbl(rows, grid, borders='grid', indent=0):
 def facts(rows, label_w=3000, value_w=6400):
     """The 'at a glance' table, built like the letters' own detail tables: a navy header bar in
     white caps, then navy bold labels against a pale blue wash."""
-    trs = [[cell(label_w + value_w, [para('Role Details', align='center', after=0, bold=True,
-                                          size=SZ_SMALL, color='FFFFFF', caps=True,
-                                          spacing='16')], shade=BAR)]]
+    trs = [[cell(label_w + value_w, [para('Little Nap Designs Pvt. Ltd.', align='center',
+                                          after=0, bold=True, size=SZ_CELL, color='FFFFFF',
+                                          caps=True, spacing='16')], shade=BAR)],
+           [cell(label_w + value_w, [para('Role Details', align='center', after=0, bold=True,
+                                          size=SZ_CELL, color=INK, caps=True,
+                                          spacing='16')], shade=LABEL)]]
     for label, value in rows:
         trs.append([
-            cell(label_w, [para(label, after=0, bold=True, size=SZ_SMALL, color=NAVY,
-                                caps=True, spacing='10')], shade=FAINT),
-            cell(value_w, [para(value, after=0, size=SZ_BODY)]),
+            cell(label_w, [para(label, after=0, bold=True, size=SZ_CELL, color=INK)],
+                 shade=LABEL),
+            cell(value_w, [para(value, after=0, size=SZ_CELL)]),
         ])
     # Row 1 spans both columns; a fixed-layout table takes that from the gridSpan.
-    trs[0][0] = trs[0][0].replace('<w:vAlign', f'<w:gridSpan w:val="2"/><w:vAlign')
+    for i in (0, 1):
+        trs[i][0] = trs[i][0].replace('<w:vAlign', '<w:gridSpan w:val="2"/><w:vAlign')
     return tbl(trs, [label_w, value_w])
 
 
@@ -202,11 +210,12 @@ body.append(para('Joy of Comfort  |  Premium recliners, made in India since 2011
 body.append(para(after=0, before=60, size='4', border=(8, 1, NAVY)))
 
 # --------------------------------------------------------------------- title
-body.append(para('Job Description', style='Heading3', align='center', before=240, after=60,
-                 size='24', color=NAVY, caps=True, spacing='60', bold=True, underline=True))
-body.append(para('[Job Title]', style='Heading1', align='center', after=40, bold=True,
+body.append(para('Job Description', style='Heading3', align='center', before=240, after=80,
+                 size=SZ_DOCTITLE, color=NAVY, caps=True, spacing='60', bold=True,
+                 underline=True))
+body.append(para('[Job Title]', style='Heading1', align='center', after=30, bold=True,
                  size=SZ_TITLE, color=INK))
-body.append(para('[Department]  |  [Location]  |  [Employment Type]', align='center', after=200,
+body.append(para('[Department]  |  [Location]  |  [Employment Type]', align='center', after=180,
                  size=SZ_META, color=GREY))
 
 # ------------------------------------------------------- the role at a glance
@@ -252,33 +261,36 @@ body.append(para(
 
 # The rating badge is the same artwork the letters carry, reused here as a real inline picture so
 # the whole badge is a live link to the AmbitionBox page (a letterhead can only do that through a
-# PDF annotation — see letterheadOverlay.js — which a JD without a letterhead never gets).
+# PDF annotation — see letterheadOverlay.js — which a JD without a letterhead never gets). It
+# sits in the letters' own highlight box: the lighter blue wash inside a thin navy rule, exactly
+# as the Increment Letter frames its headline figure.
+CALLOUT_BORDER = [(side, 'single', 6, NAVY) for side in ('top', 'left', 'bottom', 'right')]
 body.append(tbl([[
     cell(2300, [para(runs=link(REL_BADGE_LINK,
                                image_run(REL_BADGE_IMG, 1325880, 618490, 'AmbitionBox rating')),
-                     after=0)], shade=FAINT, borders=NO_BORDERS),
+                     after=0)], shade=CALLOUT,
+         borders=[('top', 'single', 6, NAVY), ('left', 'single', 6, NAVY),
+                  ('bottom', 'single', 6, NAVY), ('right', 'nil', 0, 'auto')]),
     cell(7100, [
-        para('Do not take our word for it.', after=30, bold=True, size=SZ_BODY, color=INK),
+        para('Do not take our word for it.', after=30, bold=True, size=SZ_CELL, color=INK),
         para('Our own employees rate Little Nap 4.7 out of 5 on AmbitionBox. Tap the badge to '
-             'read their reviews before you apply.', after=0, size=SZ_SMALL, color=GREY),
-    ], shade=FAINT, borders=NO_BORDERS),
+             'read their reviews before you apply.', after=0, size=SZ_CELL, color=GREY),
+    ], shade=CALLOUT,
+         borders=[('top', 'single', 6, NAVY), ('right', 'single', 6, NAVY),
+                  ('bottom', 'single', 6, NAVY), ('left', 'nil', 0, 'auto')]),
 ]], [2300, 7100], borders='none'))
 
 body.append(para(before=120, after=60, size='2'))
 body.append(tbl([
-    [cell(3000, [para('Website', after=0, bold=True, size=SZ_SMALL, color=NAVY, caps=True,
-                      spacing='10')], shade=FAINT),
-     cell(6400, [para('www.littlenap.in', after=0, size=SZ_BODY)])],
-    [cell(3000, [para('LinkedIn', after=0, bold=True, size=SZ_SMALL, color=NAVY, caps=True,
-                      spacing='10')], shade=FAINT),
-     cell(6400, [para('linkedin.com/company/little-nap-recliners', after=0, size=SZ_BODY)])],
-    [cell(3000, [para('YouTube', after=0, bold=True, size=SZ_SMALL, color=NAVY, caps=True,
-                      spacing='10')], shade=FAINT),
-     cell(6400, [para('youtube.com/@littlenaprecliners', after=0, size=SZ_BODY)])],
-    [cell(3000, [para('Employee reviews', after=0, bold=True, size=SZ_SMALL, color=NAVY,
-                      caps=True, spacing='10')], shade=FAINT),
+    [cell(3000, [para('Website', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
+     cell(6400, [para('www.littlenap.in', after=0, size=SZ_CELL)])],
+    [cell(3000, [para('LinkedIn', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
+     cell(6400, [para('linkedin.com/company/little-nap-recliners', after=0, size=SZ_CELL)])],
+    [cell(3000, [para('YouTube', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
+     cell(6400, [para('youtube.com/@littlenaprecliners', after=0, size=SZ_CELL)])],
+    [cell(3000, [para('Employee reviews', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
      cell(6400, [para('ambitionbox.com/overview/little-nap-recliners-overview', after=0,
-                      size=SZ_BODY)])],
+                      size=SZ_CELL)])],
 ], [3000, 6400]))
 
 # -------------------------------------------------------------------- apply

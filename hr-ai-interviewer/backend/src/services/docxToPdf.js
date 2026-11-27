@@ -135,7 +135,12 @@ function wrapHtml(bodyHtml) {
 <style>
   * { box-sizing: border-box; }
   body {
-    font-family: "Helvetica Neue", Arial, sans-serif;
+    /* Every template sets Sylfaen on every run, so ask for it first — mammoth drops the run's
+       own font along with the rest of its direct formatting, and a sans-serif fallback made the
+       backup-rendered PDF visibly a different document from the Drive-rendered one. Sylfaen is a
+       Windows font and will not exist on a Linux container, hence the serif chain behind it
+       (Georgia and Charter are the closest metrically); a host that does have it now matches. */
+    font-family: Sylfaen, Georgia, "Bitstream Charter", "Times New Roman", serif;
     font-size: 11pt;
     line-height: 1.55;
     color: #1d1d1f;

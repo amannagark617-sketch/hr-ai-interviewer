@@ -21,14 +21,18 @@ SRC, OUT, LOGO = sys.argv[1], sys.argv[2], sys.argv[3]
 # reference HR supplied): Sylfaen throughout, body at 10.5pt, every table cell a step down at
 # 9pt, the document title at 14pt in letter-spaced navy with a short rule under it. Nothing in
 # this file is invented - each value below appears in the existing letters.
+#
+# The letters only ever use four run sizes: 28 (document title), 22 (sub-heading), 21 (body) and
+# 18 (table cell / small print). Nothing here may fall outside that set - an off-scale size is
+# what makes a document read as "not one of ours" even when the font and colours are right.
 FONT = 'Sylfaen'
 SZ_BODY = '21'      # 10.5pt - body paragraphs
 SZ_CELL = '18'      # 9pt    - everything inside a table, as in the compensation break-up
 SZ_META = '18'      # 9pt    - the meta line under the job title
-SZ_SMALL = '16'     # 8pt    - the masthead tagline and footer line
+SZ_SMALL = '18'     # 9pt    - the masthead tagline and footer line
 SZ_HEAD = '22'      # 11pt   - section heading
 SZ_DOCTITLE = '28'  # 14pt   - "JOB DESCRIPTION", matching "INCREMENT LETTER"
-SZ_TITLE = '26'     # 13pt   - the role name
+SZ_TITLE = '22'     # 11pt   - the role name, the same step the letters give a sub-heading
 NAVY = '002060'    # the document title and section headings
 BAR = '1F3864'     # a table's header row fill, white bold caps on top
 LABEL = 'D5DCE4'   # the pale blue-grey a label column / sub-header bar is filled with
@@ -204,7 +208,7 @@ body = []
 body.append(para(runs=image_run(REL_LOGO_IMG, 1600200, 969010, 'Little Nap Recliners'),
                  align='center', after=30))
 body.append(para('Little Nap Designs Pvt. Ltd.', align='center', after=20, bold=True,
-                 size='23', color=NAVY, caps=True, spacing='16'))
+                 size=SZ_HEAD, color=NAVY, caps=True, spacing='16'))
 body.append(para('Joy of Comfort  |  Premium recliners, made in India since 2011',
                  align='center', after=0, size=SZ_SMALL, color=GREY))
 body.append(para(after=0, before=60, size='4', border=(8, 1, NAVY)))
@@ -309,7 +313,7 @@ body.append(para('Little Nap Designs Pvt. Ltd.', align='center', after=20, bold=
                  size=SZ_SMALL, color=NAVY, caps=True, spacing='16'))
 body.append(para('844, M.G. Road, Ghitorni, New Delhi - 110030, India  |  IVR +91 88828 00600  '
                  '|  info@littlenap.in  |  www.littlenap.in', align='center', after=0,
-                 size='16', color=GREY))
+                 size=SZ_SMALL, color=GREY))
 
 # --------------------------------------------------------------------- write
 zin = zipfile.ZipFile(SRC)

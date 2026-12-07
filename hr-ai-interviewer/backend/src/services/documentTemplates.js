@@ -202,8 +202,20 @@ const MULTILINE_FIELDS = {
 
 const ZERO_ROWS = ["Conveyance", "Special Allowances", "Medical Allowance", "Bonus", "Employee LWF", "Company LWF"];
 const DASH_ROWS = ["Employee ESIC", "Company ESIC"];
+// Clauses 16-18 of the Appointment Letter (non-compete, non-solicitation, liquidated damages,
+// penalty) used to be fixed text. They vary by position - a showroom executive and a plant head
+// do not get the same restraint - so they are placeholders now, defaulting to exactly what the
+// letter said before, which means a letter nobody edits is byte-for-byte what HR sends today.
+const APPOINTMENT_COVENANT_DEFAULTS = {
+  "Non-Compete Period": "6 months",
+  "Non-Solicitation Period": "6 months",
+  "Liquidated Damages Amount": "50,000",
+  "Penalty Amount": "25,000",
+};
+
 const FIELD_DEFAULTS = {
   "job-description": JOB_DESCRIPTION_DEFAULTS,
+  "appointment-letter": APPOINTMENT_COVENANT_DEFAULTS,
   "offer-letter": Object.fromEntries([
     ...ZERO_ROWS.flatMap((r) => [[`${r} - Monthly`, "0"], [`${r} - Annual`, "0"]]),
     ...DASH_ROWS.flatMap((r) => [[`${r} - Monthly`, "–"], [`${r} - Annual`, "–"]]),

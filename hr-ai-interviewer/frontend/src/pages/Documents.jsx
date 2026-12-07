@@ -73,7 +73,12 @@ const CARD_COLORS = [
 //
 // Date fields are the one real exception, since a browser's native date picker is worth having —
 // see the DATE_FIELD_PATTERN below for how those are detected instead.
-const DATE_FIELD_PATTERN = /date|\bdd\s*[\/\- ]?\s*mon(th)?\s*[\/\- ]?\s*yyyy\b/i;
+// "date" is matched as a whole word, not as a substring. Unanchored, it also matched
+// "Liqui-date-d Damages Amount" (Appointment Letter clause 18), which handed a rupee field a
+// native date picker reading dd-mm-yyyy - and since this check runs before the money one, the
+// field could never reach it. Every real date field in every template says "Date" as its own
+// word ("Offer Date", "Date of Joining", "Last Working Date"), so the boundary costs nothing.
+const DATE_FIELD_PATTERN = /\bdates?\b|\bdd\s*[\/\- ]?\s*mon(th)?\s*[\/\- ]?\s*yyyy\b/i;
 
 // A field whose label names an identity/role/place is one HR is likely to type in all-lowercase
 // or all-caps out of haste ("aman", "AI INTERN") — auto-fixing it to proper case on blur (not on

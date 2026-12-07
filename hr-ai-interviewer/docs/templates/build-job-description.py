@@ -1,69 +1,79 @@
 """Builds the Job Description .docx template.
 
-Deliberately NOT letterheaded: HR hands a JD to candidates and job boards, where the formal
-letterhead (meant for addressed, signed letters) reads wrong and eats a third of every page. So
-this one carries its own masthead instead — the same logo, the same red, the same AmbitionBox
-badge as the letters, laid out as a hiring document rather than a letter.
+    python3 build-job-description.py <base.docx> <out.docx> <assets-dir>
 
-The base .docx is still confirmation-letter.docx, for its styles.xml (real Heading1/Heading2
-definitions, which mammoth maps to <h1>/<h2> in the PDF fallback), numbering.xml (the bullet
-list), fonts and theme. Everything letterhead-specific is stripped: the header part itself is
-deleted, not just dereferenced, because docxBackgroundImages.js scans every word/headerN.xml and
-would otherwise composite the letterhead back on in the finished PDF.
+Laid out the way the letters are, because HR's complaint was that the JD "looks different":
+
+  * Header  - the letters' own logo + grey rule, as a real Word header (full page width).
+  * Footer  - the letters' own red contact bar + address, as a real Word footer, so it sits at the
+              BOTTOM of every page instead of floating mid-page after the last paragraph.
+  * Title   - 14pt navy letter-spaced caps with the short navy rule under it (Offer Letter).
+  * Tables  - black TableGrid borders, a navy header bar, a F4F7FB label column (Offer Letter).
+  * Headings- 11pt bold navy, no caps, no rule (Appointment Letter's "Heading9").
+
+No full-page letterhead artwork (the grey swoosh) - the bands are cut from it with the swoosh
+flattened out, so the page stays clean while the header and footer match the letters exactly.
+
+Hyperlink targets are written against a marker host (https://links.littlenap.invalid/<key>) and
+resolved at render time from backend/src/data/companyLinks.js, so the icon strip is never baked
+into the file and an unconfigured network is dropped rather than left as a dead link.
+
+The base .docx is only used for styles.xml (real Heading1/2/3 definitions, which mammoth maps to
+<h1>/<h2>/<h3> in the PDF fallback), numbering, fonts and theme. Its own letterhead header part is
+replaced.
+
+Run sizes are restricted to the four the letters use: 28 title, 22 sub-heading, 21 body, 18 small.
 """
+import os
 import re
 import sys
 import zipfile
 
-SRC, OUT, LOGO = sys.argv[1], sys.argv[2], sys.argv[3]
+SRC, OUT, ASSETS = sys.argv[1], sys.argv[2], sys.argv[3]
 
-# Type scale and palette are measured off the letters themselves (Increment Letter is the
-# reference HR supplied): Sylfaen throughout, body at 10.5pt, every table cell a step down at
-# 9pt, the document title at 14pt in letter-spaced navy with a short rule under it. Nothing in
-# this file is invented - each value below appears in the existing letters.
-#
-# The letters only ever use four run sizes: 28 (document title), 22 (sub-heading), 21 (body) and
-# 18 (table cell / small print). Nothing here may fall outside that set - an off-scale size is
-# what makes a document read as "not one of ours" even when the font and colours are right.
 FONT = 'Sylfaen'
-SZ_BODY = '21'      # 10.5pt - body paragraphs
-SZ_CELL = '18'      # 9pt    - everything inside a table, as in the compensation break-up
-SZ_META = '18'      # 9pt    - the meta line under the job title
-SZ_SMALL = '18'     # 9pt    - the masthead tagline and footer line
-SZ_HEAD = '22'      # 11pt   - section heading
-SZ_DOCTITLE = '28'  # 14pt   - "JOB DESCRIPTION", matching "INCREMENT LETTER"
-SZ_TITLE = '22'     # 11pt   - the role name, the same step the letters give a sub-heading
-NAVY = '002060'    # the document title and section headings
-BAR = '1F3864'     # a table's header row fill, white bold caps on top
-LABEL = 'D5DCE4'   # the pale blue-grey a label column / sub-header bar is filled with
-CALLOUT = 'DEEAF6' # the lighter blue of the letters' highlight box
-INK = '2C2C2C'     # body text
-GREY = '525252'    # secondary lines and table labels
-RULE = 'BFBFBF'    # table borders
+SZ_BODY, SZ_CELL, SZ_HEAD, SZ_TITLE = '21', '18', '22', '28'
+NAVY, BAR, INK, GREY = '002060', '002060', '2C2C2C', '555555'
+LABEL_FILL, CALLOUT_FILL = 'F4F7FB', 'DEEAF6'
+BLACK = '000000'
 
-# Relationship ids that already exist in confirmation-letter.docx and are reused as-is:
-#   rId8  -> the AmbitionBox hyperlink        rId9 -> media/image2.png (the 4.7 rating badge)
-# rId20 is added below for the logo cropped out of the old letterhead artwork.
-REL_BADGE_LINK = 'rId8'
-REL_BADGE_IMG = 'rId9'
-REL_LOGO_IMG = 'rId20'
+PAGE_W, MARGIN_LR = 11906, 1100
+TEXT_W = PAGE_W - 2 * MARGIN_LR          # 9706 twips of usable width
+TABLE_W = 9696                           # what the Offer Letter's tables use
 
-_img_uid = [1000]
+EMU_CM = 360000
+BAND_W_EMU = int(21 * EMU_CM)            # full A4 width
+HDR_H_EMU = round(BAND_W_EMU * 296 / 1819)
+FTR_H_EMU = round(BAND_W_EMU * 186 / 1819)
+PAGE_H_EMU = int(29.7 * EMU_CM)
+
+LINK = 'https://links.littlenap.invalid/'
+# (rId, media file, link key, alt text) - rIds are chosen clear of the base package's own.
+ICONS = [
+    ('rId31', 'icon-linkedin.png', 'linkedin', 'LinkedIn'),
+    ('rId32', 'icon-youtube.png', 'youtube', 'YouTube'),
+    ('rId33', 'icon-instagram.png', 'instagram', 'Instagram'),
+    ('rId34', 'icon-facebook.png', 'facebook', 'Facebook'),
+    ('rId35', 'icon-x.png', 'x', 'X (Twitter)'),
+]
+LINK_RIDS = {'website': 'rId41', 'ambitionbox': 'rId42', 'linkedin': 'rId43', 'youtube': 'rId44',
+             'instagram': 'rId45', 'facebook': 'rId46', 'x': 'rId47'}
+RID_HEADER, RID_FOOTER = 'rId10', 'rId40'
+RID_BADGE = 'rId9'                       # the 4.7 rating badge already inside the base package
+
+_uid = [1000]
 
 
 def esc(t):
     return t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
 
-def rpr(bold=False, size=SZ_BODY, color=INK, italic=False, caps=False, spacing=None,
-        underline=False):
-    out = f'<w:rFonts w:ascii="{FONT}" w:hAnsi="{FONT}" w:cs="{FONT}"/>'
+def rpr(bold=False, size=SZ_BODY, color=INK, italic=False, spacing=None, underline=False):
+    out = f'<w:rFonts w:ascii="{FONT}" w:hAnsi="{FONT}" w:eastAsia="Arial" w:cs="Arial"/>'
     if bold:
         out += '<w:b/><w:bCs/>'
     if italic:
         out += '<w:i/>'
-    if caps:
-        out += '<w:caps/>'
     if color:
         out += f'<w:color w:val="{color}"/>'
     if spacing:
@@ -78,17 +88,18 @@ def run(text, **kw):
     return f'<w:r>{rpr(**kw)}<w:t xml:space="preserve">{esc(text)}</w:t></w:r>'
 
 
-def para(text='', align=None, before=0, after=60, line='276', style=None, border=None,
-         shade=None, indent=None, runs=None, **kw):
+def para(text='', align=None, before=0, after=120, line='276', style=None, border=None,
+         ind=None, runs=None, keep_next=False, **kw):
     ppr = '<w:pPr>'
     if style:
         ppr += f'<w:pStyle w:val="{style}"/>'
+    if keep_next:
+        ppr += '<w:keepNext/>'
     if border:
-        ppr += f'<w:pBdr><w:bottom w:val="single" w:sz="{border[0]}" w:space="{border[1]}" w:color="{border[2]}"/></w:pBdr>'
-    if shade:
-        ppr += f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>'
-    if indent:
-        ppr += f'<w:ind w:left="{indent}"/>'
+        ppr += (f'<w:pBdr><w:bottom w:val="single" w:sz="{border[0]}" w:space="{border[1]}" '
+                f'w:color="{border[2]}"/></w:pBdr>')
+    if ind:
+        ppr += f'<w:ind w:left="{ind[0]}" w:right="{ind[1]}"/>'
     ppr += f'<w:spacing w:before="{before}" w:after="{after}" w:line="{line}" w:lineRule="auto"/>'
     if align:
         ppr += f'<w:jc w:val="{align}"/>'
@@ -98,161 +109,117 @@ def para(text='', align=None, before=0, after=60, line='276', style=None, border
 
 
 def heading(text):
-    """A section heading.
+    """Section heading, as the Appointment Letter's own: 11pt bold navy, no caps, no rule.
 
-    Carries BOTH the real Heading2 style and the direct red/size formatting. Drive's importer (the
-    preferred PDF renderer) honours the direct formatting; mammoth drops it but maps the style to
-    an <h2>, which docxToPdf.js's print stylesheet then colours and sizes to match. Either path
-    ends up looking the same.
-    """
-    return para(text, style='Heading2', before=280, after=90, bold=True, size=SZ_HEAD,
-                color=NAVY, caps=True, spacing='14', border=(4, 3, 'C9D3E4'))
+    Carries the real Heading2 style AND the direct formatting - Drive's importer honours the
+    direct run properties; mammoth (the PDF fallback) drops them but maps the style to <h2>, which
+    docxToPdf.js's print stylesheet then colours and sizes to match."""
+    return para(text, style='Heading2', before=240, after=100, bold=True, size=SZ_HEAD,
+                color=NAVY, keep_next=True)
 
 
-def bullet(text):
-    ppr = ('<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
-           '<w:spacing w:before="0" w:after="50" w:line="276" w:lineRule="auto"/>'
-           '<w:ind w:left="400" w:hanging="260"/>' + rpr() + '</w:pPr>')
-    return f'<w:p>{ppr}{run(text)}</w:p>'
-
-
-def image_run(rel_id, cx, cy, name):
-    """An inline picture. cx/cy are EMU (914400 per inch)."""
-    _img_uid[0] += 1
-    uid = _img_uid[0]
+def image(rel_id, w_emu, h_emu, name, dist_r=0):
+    _uid[0] += 1
+    n = _uid[0]
     return (
-        f'<w:r><w:rPr><w:noProof/></w:rPr><w:drawing>'
-        f'<wp:inline distT="0" distB="0" distL="0" distR="0">'
-        f'<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
-        f'<wp:docPr id="{uid}" name="{name}"/>'
-        f'<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>'
-        f'<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-        f'<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-        f'<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-        f'<pic:nvPicPr><pic:cNvPr id="{uid}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="{dist_r}">'
+        f'<wp:extent cx="{w_emu}" cy="{h_emu}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:docPr id="{n}" name="{name}" descr="{name}"/><wp:cNvGraphicFramePr>'
+        '<a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/>'
+        '</wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        f'<pic:nvPicPr><pic:cNvPr id="{n}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
         f'<pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
-        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
-        f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
-        f'</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w_emu}" cy="{h_emu}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+        '</wp:inline></w:drawing>')
 
 
-def link(rel_id, inner):
-    return f'<w:hyperlink r:id="{rel_id}">{inner}</w:hyperlink>'
+def linked(key, inner):
+    return f'<w:hyperlink r:id="{LINK_RIDS[key]}" w:history="1">{inner}</w:hyperlink>'
 
 
-def cell(width, paras, shade=None, valign='center', borders=None, margins=None):
+# ---------------------------------------------------------------- tables
+def cell(width, paras, fill=None, span=None, borders=None):
     tcpr = f'<w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>'
-    if borders is not None:
+    if span:
+        tcpr += f'<w:gridSpan w:val="{span}"/>'
+    if borders:
         tcpr += '<w:tcBorders>' + ''.join(
             f'<w:{side} w:val="{val}" w:sz="{sz}" w:space="0" w:color="{col}"/>'
             for side, val, sz, col in borders) + '</w:tcBorders>'
-    if shade:
-        tcpr += f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>'
-    if margins:
-        tcpr += ('<w:tcMar>'
-                 + ''.join(f'<w:{k} w:w="{v}" w:type="dxa"/>' for k, v in margins.items())
-                 + '</w:tcMar>')
-    tcpr += f'<w:vAlign w:val="{valign}"/></w:tcPr>'
+    if fill:
+        tcpr += f'<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>'
+    tcpr += '<w:vAlign w:val="center"/></w:tcPr>'
     return f'<w:tc>{tcpr}{"".join(paras)}</w:tc>'
 
 
-NO_BORDERS = [(s, 'nil', 0, 'auto') for s in ('top', 'left', 'bottom', 'right')]
-
-
-def tbl(rows, grid, borders='grid', indent=0):
-    if borders == 'grid':
-        b = ''.join(f'<w:{s} w:val="single" w:sz="4" w:space="0" w:color="DCDCDC"/>'
-                    for s in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
-    else:
-        b = ''.join(f'<w:{s} w:val="nil" w:sz="0" w:space="0" w:color="auto"/>'
-                    for s in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
-    out = (f'<w:tbl><w:tblPr><w:tblW w:w="{sum(grid)}" w:type="dxa"/>'
-           f'<w:tblInd w:w="{indent}" w:type="dxa"/>'
-           f'<w:tblBorders>{b}</w:tblBorders>'
-           '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="130" w:type="dxa"/>'
-           '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="130" w:type="dxa"/></w:tblCellMar>'
-           '<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>'
+def tbl(rows, grid, border_color=BLACK, sz=4, header_row=False):
+    b = ''.join(f'<w:{s} w:val="single" w:sz="{sz}" w:space="0" w:color="{border_color}"/>'
+                for s in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
+    out = (f'<w:tbl><w:tblPr><w:tblW w:w="{sum(grid)}" w:type="dxa"/><w:tblBorders>{b}</w:tblBorders>'
+           '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="40" w:type="dxa"/>'
+           '<w:left w:w="108" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/>'
+           '<w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'
            + ''.join(f'<w:gridCol w:w="{g}"/>' for g in grid) + '</w:tblGrid>')
-    for r in rows:
-        out += '<w:tr><w:trPr><w:cantSplit/></w:trPr>' + ''.join(r) + '</w:tr>'
+    for i, r in enumerate(rows):
+        # tblHeader marks a real header row. Word ignores that for a single-page table, but mammoth
+        # (the PDF fallback) turns it into <th>, the only way the navy bar's fill survives there.
+        flag = '<w:tblHeader/>' if header_row and i == 0 else ''
+        out += f'<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="340"/>{flag}</w:trPr>' + ''.join(r) + '</w:tr>'
     return out + '</w:tbl>'
 
 
-def facts(rows, label_w=3000, value_w=6400):
-    """The 'at a glance' table, built like the letters' own detail tables: a navy header bar in
-    white caps, then navy bold labels against a pale blue wash."""
-    trs = [[cell(label_w + value_w, [para('Little Nap Designs Pvt. Ltd.', align='center',
-                                          after=0, bold=True, size=SZ_CELL, color='FFFFFF',
-                                          caps=True, spacing='16')], shade=BAR)],
-           [cell(label_w + value_w, [para('Role Details', align='center', after=0, bold=True,
-                                          size=SZ_CELL, color=INK, caps=True,
-                                          spacing='16')], shade=LABEL)]]
+def details_table(rows):
+    """The Offer Letter's "OFFER DETAILS" table: navy bar, F4F7FB label column in bold navy."""
+    lw = 3000
+    trs = [[cell(TABLE_W, [para('ROLE DETAILS', align='center', after=0, bold=True,
+                                size=SZ_CELL, color='FFFFFF')], fill=BAR, span=2)]]
     for label, value in rows:
         trs.append([
-            cell(label_w, [para(label, after=0, bold=True, size=SZ_CELL, color=INK)],
-                 shade=LABEL),
-            cell(value_w, [para(value, after=0, size=SZ_CELL)]),
+            cell(lw, [para(label, after=0, bold=True, size=SZ_CELL, color=NAVY)], fill=LABEL_FILL),
+            cell(TABLE_W - lw, [para(value, after=0, size=SZ_CELL, color=GREY)], fill=LABEL_FILL),
         ])
-    # Row 1 spans both columns; a fixed-layout table takes that from the gridSpan.
-    for i in (0, 1):
-        trs[i][0] = trs[i][0].replace('<w:vAlign', '<w:gridSpan w:val="2"/><w:vAlign')
-    return tbl(trs, [label_w, value_w])
+    return tbl(trs, [lw, TABLE_W - lw], header_row=True)
 
 
+# ------------------------------------------------------------- body
 body = []
 
-# ------------------------------------------------------------------ masthead
-# Logo and company line centred, then one red rule. This is what replaces the letterhead — kept
-# as plain centred paragraphs rather than a layout table so it survives BOTH PDF renderers
-# identically (mammoth drops a table's "no borders" and would draw a box around the logo).
-body.append(para(runs=image_run(REL_LOGO_IMG, 1600200, 969010, 'Little Nap Recliners'),
-                 align='center', after=30))
-body.append(para('Little Nap Designs Pvt. Ltd.', align='center', after=20, bold=True,
-                 size=SZ_HEAD, color=NAVY, caps=True, spacing='16'))
-body.append(para('Joy of Comfort  |  Premium recliners, made in India since 2011',
-                 align='center', after=0, size=SZ_SMALL, color=GREY))
-body.append(para(after=0, before=60, size='4', border=(8, 1, NAVY)))
+# Title: 14pt bold navy, letter-spaced, then the short navy rule under it - as on the Offer Letter.
+body.append(para('JOB DESCRIPTION', style='Heading1', align='center', before=0, after=60,
+                 bold=True, size=SZ_TITLE, color=NAVY, spacing='80', keep_next=True))
+rule_in = (TEXT_W - 1800) // 2
+body.append(para(after=240, size='2', ind=(rule_in, rule_in), border=(12, 1, NAVY), line='240'))
 
-# --------------------------------------------------------------------- title
-body.append(para('Job Description', style='Heading3', align='center', before=240, after=80,
-                 size=SZ_DOCTITLE, color=NAVY, caps=True, spacing='60', bold=True,
-                 underline=True))
-body.append(para('[Job Title]', style='Heading1', align='center', after=30, bold=True,
-                 size=SZ_TITLE, color=INK))
-body.append(para('[Department]  |  [Location]  |  [Employment Type]', align='center', after=180,
-                 size=SZ_META, color=GREY))
+body.append(para('[Job Title]', style='Heading3', align='center', after=20, bold=True,
+                 size=SZ_HEAD, color=INK))
+body.append(para('[Department]  |  [Location]  |  [Employment Type]', style='Heading4', align='center',
+                 after=200, bold=False, size=SZ_CELL, color=GREY))
 
-# ------------------------------------------------------- the role at a glance
-# Everything a candidate screens on, in the first thing they see. Salary, working days and the
-# apply contact are the ones the old JD left out entirely, which is why they lead here.
-body.append(facts([
+body.append(details_table([
     ('Position', '[Job Title]'),
     ('Department', '[Department]'),
     ('Location', '[Location]'),
-    ('Employment type', '[Employment Type]'),
+    ('Employment Type', '[Employment Type]'),
     ('Experience', '[Experience Required]'),
-    ('Salary range', '[Salary Range]'),
-    ('Working days & hours', '[Working Days and Hours]'),
-    ('Reports to', '[Reports To]'),
+    ('Salary Range', '[Salary Range]'),
+    ('Working Days & Hours', '[Working Days and Hours]'),
+    ('Reports To', '[Reports To]'),
 ]))
 
-# ------------------------------------------------------------------ the role
-body.append(heading('About the role'))
+body.append(heading('About the Role'))
 body.append(para('[Job Brief]'))
-
-body.append(heading('What you will do'))
+body.append(heading('What You Will Do'))
 body.append(para('[Key Responsibilities]'))
-
-body.append(heading('What we are looking for'))
+body.append(heading('What We Are Looking For'))
 body.append(para('[Skills Required]'))
-
 body.append(heading('Qualification'))
 body.append(para('[Qualification]'))
-
-body.append(heading('What we offer'))
+body.append(heading('What We Offer'))
 body.append(para('[What We Offer]'))
 
-# ---------------------------------------------------------------- about us
 body.append(heading('About Little Nap Recliners'))
 body.append(para(
     'Little Nap Recliners is the flagship brand of Little Nap Designs Pvt. Ltd. We have been '
@@ -261,88 +228,110 @@ body.append(para(
     'Today we are a team of 500+ people, with 19 exclusive showrooms across India and two of our '
     'own manufacturing plants. We work with international partners including La-Z-Boy (USA) and '
     'Seating Spectrum (Malaysia), and our recliners are used in homes, home theatres, multiplexes, '
-    'hospitals, clubhouses and luxury spaces across the country.'))
+    'hospitals, clubhouses and luxury spaces across the country.', after=160))
 
-# The rating badge is the same artwork the letters carry, reused here as a real inline picture so
-# the whole badge is a live link to the AmbitionBox page (a letterhead can only do that through a
-# PDF annotation — see letterheadOverlay.js — which a JD without a letterhead never gets). It
-# sits in the letters' own highlight box: the lighter blue wash inside a thin navy rule, exactly
-# as the Increment Letter frames its headline figure.
-CALLOUT_BORDER = [(side, 'single', 6, NAVY) for side in ('top', 'left', 'bottom', 'right')]
+# AmbitionBox: the same badge the letters carry, as a real picture so the whole badge is a link,
+# framed in the highlight box the Increment Letter uses (lighter blue inside a thin navy rule).
+nb = [(s, 'single', 6, NAVY) for s in ('top', 'left', 'bottom', 'right')]
+badge = linked('ambitionbox', f'<w:r><w:rPr><w:noProof/></w:rPr>'
+                              f'{image(RID_BADGE, 1325880, 618490, "AmbitionBox rating 4.7")}</w:r>')
 body.append(tbl([[
-    cell(2300, [para(runs=link(REL_BADGE_LINK,
-                               image_run(REL_BADGE_IMG, 1325880, 618490, 'AmbitionBox rating')),
-                     after=0)], shade=CALLOUT,
-         borders=[('top', 'single', 6, NAVY), ('left', 'single', 6, NAVY),
-                  ('bottom', 'single', 6, NAVY), ('right', 'nil', 0, 'auto')]),
-    cell(7100, [
+    cell(2300, [para(runs=badge, after=0)], fill=CALLOUT_FILL,
+         borders=[nb[0], nb[1], nb[2], ('right', 'nil', 0, 'auto')]),
+    cell(TABLE_W - 2300, [
         para('Do not take our word for it.', after=30, bold=True, size=SZ_CELL, color=INK),
         para('Our own employees rate Little Nap 4.7 out of 5 on AmbitionBox. Tap the badge to '
              'read their reviews before you apply.', after=0, size=SZ_CELL, color=GREY),
-    ], shade=CALLOUT,
-         borders=[('top', 'single', 6, NAVY), ('right', 'single', 6, NAVY),
-                  ('bottom', 'single', 6, NAVY), ('left', 'nil', 0, 'auto')]),
-]], [2300, 7100], borders='none'))
+    ], fill=CALLOUT_FILL, borders=[nb[0], ('left', 'nil', 0, 'auto'), nb[2], nb[3]]),
+]], [2300, TABLE_W - 2300], border_color=NAVY, sz=6))
 
-body.append(para(before=120, after=60, size='2'))
-body.append(tbl([
-    [cell(3000, [para('Website', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
-     cell(6400, [para('www.littlenap.in', after=0, size=SZ_CELL)])],
-    [cell(3000, [para('LinkedIn', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
-     cell(6400, [para('linkedin.com/company/little-nap-recliners', after=0, size=SZ_CELL)])],
-    [cell(3000, [para('YouTube', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
-     cell(6400, [para('youtube.com/@littlenaprecliners', after=0, size=SZ_CELL)])],
-    [cell(3000, [para('Employee reviews', after=0, bold=True, size=SZ_CELL, color=INK)], shade=LABEL),
-     cell(6400, [para('ambitionbox.com/overview/little-nap-recliners-overview', after=0,
-                      size=SZ_CELL)])],
-], [3000, 6400]))
-
-# -------------------------------------------------------------------- apply
-body.append(heading('How to apply'))
+body.append(heading('How to Apply'))
 body.append(para('[How To Apply]'))
-
-body.append(heading('Equal opportunity'))
+body.append(heading('Equal Opportunity'))
 body.append(para(
     'Little Nap Designs Pvt. Ltd. is an equal opportunity employer. We consider every applicant '
     'on merit, regardless of gender, religion, caste, age, marital status or disability. Our '
-    'workplace is governed by a zero-tolerance POSH policy.'))
+    'workplace is governed by a zero-tolerance POSH policy.', after=200))
 
-# ------------------------------------------------------------------- footer
-body.append(para(before=240, after=80, size='4', border=(8, 1, NAVY)))
-body.append(para('Little Nap Designs Pvt. Ltd.', align='center', after=20, bold=True,
-                 size=SZ_SMALL, color=NAVY, caps=True, spacing='16'))
-body.append(para('844, M.G. Road, Ghitorni, New Delhi - 110030, India  |  IVR +91 88828 00600  '
-                 '|  info@littlenap.in  |  www.littlenap.in', align='center', after=0,
-                 size=SZ_SMALL, color=GREY))
+body.append(para('Connect with us for a successful and exciting career path with Little Nap '
+                 'Designs Pvt. Ltd.', align='center', before=120, after=100, bold=True,
+                 italic=True, size=SZ_BODY, color=NAVY, keep_next=True))
+ICON_EMU = 288000                         # 0.8 cm
+gap = run('   ', size=SZ_CELL)
+strip = ''.join(
+    linked(key, f'<w:r><w:rPr><w:noProof/></w:rPr>{image(rid, ICON_EMU, ICON_EMU, alt)}</w:r>{gap}')
+    for rid, _, key, alt in ICONS)
+body.append(para(runs=strip, align='center', after=60, keep_next=True))
+body.append(para(runs=linked('website', run('www.littlenap.in', size=SZ_CELL, color=NAVY,
+                                            underline=True)), align='center', after=0))
 
-# --------------------------------------------------------------------- write
+# ------------------------------------------------------- header / footer parts
+def band_drawing(rid, w, h, y_emu, name, doc_id):
+    """A full-bleed image anchored to the page edge, for use inside a header/footer part."""
+    return (
+        f'<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" '
+        f'relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+        f'<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset>'
+        f'</wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{y_emu}</wp:posOffset>'
+        f'</wp:positionV><wp:extent cx="{w}" cy="{h}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:wrapNone/><wp:docPr id="{doc_id}" name="{name}" descr="{name}"/><wp:cNvGraphicFramePr/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        f'<pic:nvPicPr><pic:cNvPr id="{doc_id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>'
+        '</a:graphic></wp:anchor></w:drawing>')
+
+
+def band_paragraph(drawing):
+    return ('<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>'
+            f'<w:r><w:rPr><w:noProof/><w:sz w:val="2"/></w:rPr>{drawing}</w:r></w:p>')
+
+
 zin = zipfile.ZipFile(SRC)
+base_hdr = zin.read('word/header1.xml').decode('utf8')
+root_open = base_hdr[:base_hdr.index('>', base_hdr.index('<w:hdr')) + 1]
+header_xml = root_open + band_paragraph(
+    band_drawing('rId1', BAND_W_EMU, HDR_H_EMU, 0, 'Little Nap Recliners header', 2001)) + '</w:hdr>'
+footer_xml = root_open.replace('<w:hdr', '<w:ftr') + band_paragraph(
+    band_drawing('rId1', BAND_W_EMU, FTR_H_EMU, PAGE_H_EMU - FTR_H_EMU,
+                 'Little Nap Recliners footer', 2002)) + '</w:ftr>'
+rels_hdr = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
+            '2006/relationships/image" Target="media/band-header.png"/></Relationships>')
+rels_ftr = rels_hdr.replace('band-header.png', 'band-footer.png')
+
+# ------------------------------------------------------------ document.xml
 xml = zin.read('word/document.xml').decode('utf8')
-
-# No letterhead: drop the header reference and give the page ordinary print margins instead of the
-# oversized ones that were only there to clear the letterhead artwork.
-sectpr = re.search(r'<w:sectPr.*?</w:sectPr>', xml, re.S).group(0)
-sectpr = re.sub(r'<w:headerReference[^/]*/>', '', sectpr)
-sectpr = re.sub(r'<w:pgMar[^/]*/>',
-                '<w:pgMar w:top="1000" w:right="1000" w:bottom="900" w:left="1000" '
-                'w:header="0" w:footer="0" w:gutter="0"/>', sectpr)
-
+sectpr = ('<w:sectPr>'
+          f'<w:headerReference w:type="default" r:id="{RID_HEADER}"/>'
+          f'<w:footerReference w:type="default" r:id="{RID_FOOTER}"/>'
+          '<w:pgSz w:w="11906" w:h="16838"/>'
+          f'<w:pgMar w:top="2250" w:right="{MARGIN_LR}" w:bottom="1500" w:left="{MARGIN_LR}" '
+          'w:header="0" w:footer="0" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>')
 head = xml[:xml.index('<w:body>') + len('<w:body>')]
 new_xml = head + ''.join(body) + sectpr + '</w:body></w:document>'
 
+# ------------------------------------------------------------------- rels
 rels = zin.read('word/_rels/document.xml.rels').decode('utf8')
-rels = re.sub(r'<Relationship Id="rId10"[^>]*/>', '', rels)   # the header part
-rels = re.sub(r'<Relationship Id="rId7"[^>]*/>', '', rels)    # the signature image
-rels = rels.replace('</Relationships>',
-                    f'<Relationship Id="{REL_LOGO_IMG}" Type="http://schemas.openxmlformats.org/'
-                    'officeDocument/2006/relationships/image" Target="media/logo.png"/>'
-                    '</Relationships>')
+for rid in ('rId7', 'rId8', RID_HEADER):                       # signature, old link, old header
+    rels = re.sub(rf'<Relationship Id="{rid}"[^>]*/>', '', rels)
+IMG = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'
+add = [f'<Relationship Id="{RID_HEADER}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+       f'<Relationship Id="{RID_FOOTER}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>']
+add += [f'<Relationship Id="{rid}" Type="{IMG}" Target="media/{f}"/>' for rid, f, _, _ in ICONS]
+add += [f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+        f'Target="{LINK}{key}" TargetMode="External"/>' for key, rid in LINK_RIDS.items()]
+rels = rels.replace('</Relationships>', ''.join(add) + '</Relationships>')
 
-# header1.xml has to be deleted, not merely dereferenced: docxBackgroundImages.js scans every
-# word/headerN.xml in the package and would composite the letterhead straight back onto the PDF.
-DROP = {'word/header1.xml', 'word/_rels/header1.xml.rels',
-        'word/media/image3.jpeg', 'word/media/image1.png'}
+ct = zin.read('[Content_Types].xml').decode('utf8')
+ct = ct.replace('</Types>', '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-'
+                'officedocument.wordprocessingml.footer+xml"/></Types>')
 
+# --------------------------------------------------------------------- write
+DROP = {'word/media/image3.jpeg', 'word/media/image1.png'}      # old letterhead + signature
 with zipfile.ZipFile(OUT, 'w', zipfile.ZIP_DEFLATED) as zout:
     for item in zin.infolist():
         if item.filename in DROP:
@@ -350,14 +339,21 @@ with zipfile.ZipFile(OUT, 'w', zipfile.ZIP_DEFLATED) as zout:
         data = zin.read(item.filename)
         if item.filename == 'word/document.xml':
             data = new_xml.encode('utf8')
+        elif item.filename == 'word/header1.xml':
+            data = header_xml.encode('utf8')
+        elif item.filename == 'word/_rels/header1.xml.rels':
+            data = rels_hdr.encode('utf8')
         elif item.filename == 'word/_rels/document.xml.rels':
             data = rels.encode('utf8')
         elif item.filename == '[Content_Types].xml':
-            data = data.decode('utf8').replace(
-                '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
-                '').encode('utf8')
+            data = ct.encode('utf8')
         zout.writestr(item, data)
-    zout.write(LOGO, 'word/media/logo.png')
+    zout.writestr('word/footer1.xml', footer_xml.encode('utf8'))
+    zout.writestr('word/_rels/footer1.xml.rels', rels_ftr.encode('utf8'))
+    zout.write(os.path.join(ASSETS, 'band-header.png'), 'word/media/band-header.png')
+    zout.write(os.path.join(ASSETS, 'band-footer.png'), 'word/media/band-footer.png')
+    for _, f, key, _ in ICONS:
+        zout.write(os.path.join(ASSETS, f), f'word/media/{f}')
 
 print(f'wrote {OUT}')
-print('placeholders:', re.findall(r'\[([^\[\]]{1,60}?)\]', new_xml))
+print('placeholders:', sorted(set(re.findall(r'\[([^\[\]]{1,60}?)\]', new_xml))))

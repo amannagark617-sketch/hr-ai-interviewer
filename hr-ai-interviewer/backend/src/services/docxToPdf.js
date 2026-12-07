@@ -1,4 +1,5 @@
 import mammoth from "mammoth";
+import PizZip from "pizzip";
 import puppeteer from "puppeteer";
 import { extractBackgroundImages, extractPageAnchoredDecorations } from "./docxBackgroundImages.js";
 import { convertDocxToPdfViaDrive } from "./sheetsService.js";
@@ -149,28 +150,63 @@ function wrapHtml(bodyHtml) {
   p { margin: 0 0 10px; }
   strong, b { font-weight: 600; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0 16px; font-size: 10pt; }
-  table td, table th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  table td, table th { border: 0.5pt solid #000; padding: 5px 9px; text-align: left; vertical-align: top; }
   img { max-width: 220px; display: block; margin: 0 auto 14px; }
-  /* mammoth keeps the document's named heading styles (Heading1/Heading2 become h1/h2) but drops
-     the direct run formatting that goes with them, so a navy 12.5pt section heading arrives here
-     as plain black body-size text. Restoring the brand navy (002060, the same accent every other
-     template uses) and the size step here is what keeps the fallback-rendered PDF like the .docx — Drive's importer, the preferred
-     renderer, honours the direct formatting on its own and never sees this stylesheet. */
-  h1, h2, h3 { margin: 0 0 10px; color: #002060; font-weight: 700; line-height: 1.3; }
-  h1 { font-size: 19pt; color: #2c2c2c; margin: 4px 0 6px; text-align: center; }
-  h2 {
-    font-size: 11.5pt;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin: 20px 0 8px;
-    padding-bottom: 4px;
-    border-bottom: 1px solid #c9d3e4;
+  /* Linked pictures are small inline icons (the Job Description's social strip), not content
+     images - without this they inherit the 220px block rule above and each fills a third of a page.
+     The AmbitionBox rating badge is also a link but is a real picture, so it keeps a larger size. */
+  a > img { display: inline-block; width: 0.8cm; height: 0.8cm; margin: 0 5px; vertical-align: middle; }
+  a > img[alt^="AmbitionBox"] { display: block; width: 3.4cm; height: auto; margin: 0; }
+  p:has(> a > img[alt]:not([alt^="AmbitionBox"])) { text-align: center; }
+  /* mammoth keeps a document's named heading styles (Heading1/2/3 become h1/h2/h3) but drops the
+     direct run formatting that goes with them, so a navy 11pt section heading arrives here as
+     plain body-size text. Restoring the brand navy (002060, the accent every template uses) and
+     the size steps here keeps the fallback-rendered PDF looking like the .docx - Drive's importer,
+     the preferred renderer, honours the direct formatting itself and never sees this stylesheet.
+     The steps are the letters' own: 14pt letter-spaced title with a short rule under it (Offer
+     Letter), 11pt bold navy section headings (Appointment Letter). */
+  h1, h2, h3 { margin: 0 0 6px; color: #002060; font-weight: 700; line-height: 1.3; }
+  h1 {
+    font-size: 14pt; letter-spacing: 0.22em; text-align: center; margin: 0 0 4px;
   }
-  h3 { font-size: 12pt; text-transform: uppercase; letter-spacing: 0.3em; margin: 0 0 4px; text-align: center; text-decoration: underline; }
+  h1::after {
+    content: ""; display: block; width: 3.2cm; margin: 8px auto 14px; border-bottom: 2px solid #002060;
+  }
+  h2 { font-size: 11pt; margin: 16px 0 6px; }
+  h3 { font-size: 11pt; color: #2c2c2c; text-align: center; margin: 0 0 4px; }
+  h4 { font-size: 9pt; font-weight: 400; color: #555; text-align: center; margin: 0 0 14px; }
+  /* mammoth turns a Word header row (w:tblHeader) into <th>; it is the only way a table's navy bar
+     fill survives the conversion, since mammoth drops cell shading. */
+  table th { background: #002060; color: #fff; text-align: center; font-size: 9pt; letter-spacing: 0.04em; }
 </style>
 </head>
 <body>${bodyHtml}</body>
 </html>`;
+}
+
+// A template that carries its own header/footer artwork as two named media files (the Job
+// Description: the letters' logo + rule, and red contact bar, as REAL Word header/footer parts)
+// has no use for the letterhead overlay - mammoth just ignores headers and footers entirely, so
+// without this the fallback PDF would come out with no logo and no footer at all. Chromium can
+// repeat a header/footer on every page natively, which is exactly what a Word header is.
+function extractBands(docxBuffer) {
+  const zip = new PizZip(docxBuffer);
+  const read = (name) => {
+    const f = zip.file(`word/media/${name}`);
+    return f ? `data:image/png;base64,${Buffer.from(f.asUint8Array()).toString("base64")}` : null;
+  };
+  const header = read("band-header.png");
+  const footer = read("band-footer.png");
+  return header && footer ? { header, footer } : null;
+}
+
+// Heights come from the .docx's own geometry (build-job-description.py): the bands are full A4
+// width, 296/1819 and 186/1819 of it tall, and the page margins clear them.
+const BAND_TOP_MARGIN = "39.7mm"; // 2250 twips
+const BAND_BOTTOM_MARGIN = "26.5mm"; // 1500 twips
+
+function bandTemplate(dataUri, heightMm) {
+  return `<div style="width:210mm;height:${heightMm}mm;margin:0;padding:0;font-size:0;line-height:0;-webkit-print-color-adjust:exact"><img src="${dataUri}" style="display:block;width:210mm;height:${heightMm}mm"></div>`;
 }
 
 async function docxToPdfLocal(docxBuffer, backgroundImages) {
@@ -178,6 +214,7 @@ async function docxToPdfLocal(docxBuffer, backgroundImages) {
   const bodyHtml = stripInlineBackgroundImages(rawBodyHtml, backgroundImages);
   const html = wrapHtml(bodyHtml);
   const hasLetterhead = backgroundImages.length > 0;
+  const bands = hasLetterhead ? null : extractBands(docxBuffer);
 
   const browser = await getBrowser();
   const page = await browser.newPage();
@@ -186,11 +223,16 @@ async function docxToPdfLocal(docxBuffer, backgroundImages) {
     const rawPdf = await page.pdf({
       format: "A4",
       printBackground: true,
+      ...(bands && {
+        displayHeaderFooter: true,
+        headerTemplate: bandTemplate(bands.header, 34.2),
+        footerTemplate: bandTemplate(bands.footer, 21.5),
+      }),
       margin: {
-        top: hasLetterhead ? PAGE_TOP_MARGIN : NO_IMAGE_TOP_MARGIN,
-        bottom: hasLetterhead ? PAGE_BOTTOM_MARGIN : NO_IMAGE_BOTTOM_MARGIN,
-        left: PAGE_SIDE_MARGIN,
-        right: PAGE_SIDE_MARGIN,
+        top: bands ? BAND_TOP_MARGIN : hasLetterhead ? PAGE_TOP_MARGIN : NO_IMAGE_TOP_MARGIN,
+        bottom: bands ? BAND_BOTTOM_MARGIN : hasLetterhead ? PAGE_BOTTOM_MARGIN : NO_IMAGE_BOTTOM_MARGIN,
+        left: bands ? "19.4mm" : PAGE_SIDE_MARGIN,
+        right: bands ? "19.4mm" : PAGE_SIDE_MARGIN,
       },
     });
     // Puppeteer's page.pdf() resolves a plain Uint8Array, not a Node Buffer — Buffer.from() here

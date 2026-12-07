@@ -104,6 +104,10 @@ function fieldKind(field, forceMoney) {
   // Backend-driven, not guessed from the label — see documentTemplates.js's IMAGE_FIELDS/isImage.
   // A signature is the one field this app currently treats this way.
   if (field.isImage) return "signature";
+  // The label guess below is a regex, and some labels trip it ("Salary Range" -> digits-only rupee
+  // box, "Working Days and Hours" -> two clock pickers). Where that happens the template says what
+  // the field really is - see FIELD_KINDS in documentTemplates.js. Wins over every guess.
+  if (field.kind) return field.kind;
   if (forceMoney) return "money";
   if (DATE_FIELD_PATTERN.test(field.label)) return "date";
   if (TIME_RANGE_FIELD_PATTERN.test(field.label)) return "timerange";
@@ -175,6 +179,13 @@ function formatTimeRangeForDoc(fromHHMM, toHHMM) {
 
 // The reverse, for re-opening a previously generated document — same reasoning as
 // parseDocDateToIso. Returns blank sub-values (not the original string) when it can't parse.
+function parseTimeToHHMM(value) {
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((value || "").trim());
+  if (!m) return "";
+  const hh = (Number(m[1]) % 12) + (m[3].toUpperCase() === "PM" ? 12 : 0);
+  return `${String(hh).padStart(2, "0")}:${m[2]}`;
+}
+
 function parseTimeRangeToSubvalues(value) {
   const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)\s+to\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((value || "").trim());
   if (!m) return { from: "", to: "" };
@@ -192,6 +203,8 @@ function toSubmitValues(fields, values) {
     const kind = fieldKind(field);
     if (kind === "date" && out[field.key]) {
       out[field.key] = formatDateForDoc(out[field.key]);
+    } else if (kind === "time" && out[field.key]) {
+      out[field.key] = formatTime12h(out[field.key]);
     } else if (kind === "timerange") {
       const from = out[`${field.key}__from`];
       const to = out[`${field.key}__to`];
@@ -450,6 +463,10 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
     return <SignatureField value={value} onChange={(v) => setField(field.key, v)} style={style} />;
   }
 
+  if (kind === "time") {
+    return <input type="time" value={value || ""} onChange={(e) => setField(field.key, e.target.value)} style={style} />;
+  }
+
   if (kind === "timerange") {
     const fromKey = `${field.key}__from`;
     const toKey = `${field.key}__to`;
@@ -476,7 +493,7 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
         onChange={(e) => setField(field.key, e.target.value.replace(/\D/g, ""))}
         onBlur={() => onFieldBlur(field, forceMoney)}
         maxLength={field.maxLength}
-        placeholder={field.defaultValue || undefined}
+        placeholder={field.defaultValue || field.hint || undefined}
         style={style}
       />
     );
@@ -489,7 +506,7 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
       onChange={(e) => setField(field.key, e.target.value)}
       onBlur={() => onFieldBlur(field, forceMoney)}
       maxLength={field.maxLength}
-      placeholder={field.defaultValue || (field.multiline ? "One point per line" : undefined)}
+      placeholder={field.defaultValue || field.hint || (field.multiline ? "One point per line" : undefined)}
       style={style}
     />
   );
@@ -504,6 +521,8 @@ export default function Documents() {
   const [result, setResult] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
+  // Keys of required fields left empty at the last Generate attempt - drives the red label.
+  const [missingKeys, setMissingKeys] = useState([]);
 
   const loadTemplates = () =>
     api.listDocumentTemplates().then((r) => setTemplates(r.templates)).catch((e) => setError(e.message));
@@ -522,6 +541,7 @@ export default function Documents() {
     setEditingDocId(null);
     setResult(null);
     setError("");
+    setMissingKeys([]);
   };
 
   const openExisting = (doc) => {
@@ -532,6 +552,8 @@ export default function Documents() {
       const kind = fieldKind(field);
       if (kind === "date" && initialValues[field.key]) {
         initialValues[field.key] = parseDocDateToIso(initialValues[field.key]);
+      } else if (kind === "time" && initialValues[field.key]) {
+        initialValues[field.key] = parseTimeToHHMM(initialValues[field.key]);
       } else if (kind === "timerange" && initialValues[field.key]) {
         const { from, to } = parseTimeRangeToSubvalues(initialValues[field.key]);
         initialValues[`${field.key}__from`] = from;
@@ -552,7 +574,10 @@ export default function Documents() {
     setError("");
   };
 
-  const setField = (key, v) => setValues((prev) => ({ ...prev, [key]: v }));
+  const setField = (key, v) => {
+    setValues((prev) => ({ ...prev, [key]: v }));
+    setMissingKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : prev));
+  };
 
   const onFieldBlur = (field, forceMoney) => {
     const kind = fieldKind(field, forceMoney);
@@ -567,6 +592,18 @@ export default function Documents() {
   };
 
   const generate = async () => {
+    // Same rule the server enforces (missingRequiredFields in documentTemplates.js), checked here
+    // first so the person sees WHICH boxes to fill instead of a bare request failure.
+    const missing = selectedTemplate.fields
+      .filter((f) => f.required && !String(values[f.key] ?? "").trim())
+      .map((f) => f.key);
+    if (missing.length) {
+      setMissingKeys(missing);
+      setError(`Please fill in: ${selectedTemplate.fields.filter((f) => missing.includes(f.key)).map((f) => f.label).join(", ")}`);
+      document.getElementById(`field-${missing[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setMissingKeys([]);
     setGenerating(true);
     setError("");
     try {
@@ -810,8 +847,11 @@ export default function Documents() {
                 }
                 const { field } = entry;
                 return (
-                  <div key={field.key}>
-                    <label style={labelStyle}>{field.label}</label>
+                  <div key={field.key} id={`field-${field.key}`}>
+                    <label style={{ ...labelStyle, ...(missingKeys.includes(field.key) ? { color: "var(--rust)" } : null) }}>
+                      {field.label}
+                      {field.required && <span style={{ color: "var(--rust)", marginLeft: 3 }} title="Required">*</span>}
+                    </label>
                     <FieldInput
                       field={field}
                       values={values}
@@ -834,6 +874,13 @@ export default function Documents() {
             </div>
           </section>
 
+          {/* The page-level error banner is at the very top; on a long form the person is scrolled
+              far below it, so a failed required-field check is repeated right above the button. */}
+          {missingKeys.length > 0 && error && (
+            <div style={{ fontSize: 13, color: "var(--rust)", background: "var(--rust-soft)", borderRadius: "var(--radius-md)", padding: "10px 14px", marginBottom: 14 }}>
+              {error}
+            </div>
+          )}
           <button onClick={generate} disabled={generating} style={primaryBtnStyle}>
             {generating ? "Generating..." : result ? "Save changes & regenerate" : "Generate document"}
           </button>

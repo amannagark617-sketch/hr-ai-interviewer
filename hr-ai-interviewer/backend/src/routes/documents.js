@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { nanoid } from "nanoid";
 import { store } from "../data/store.js";
-import { DOCUMENT_TEMPLATES, getTemplateMeta, getTemplateFields, renderTemplateDocx } from "../services/documentTemplates.js";
+import { DOCUMENT_TEMPLATES, getTemplateMeta, getTemplateFields, renderTemplateDocx, missingRequiredFields } from "../services/documentTemplates.js";
 import { docxToPdf } from "../services/docxToPdf.js";
 import { saveGeneratedDocument } from "../services/sheetsService.js";
 
@@ -18,7 +18,10 @@ function sanitizeDocument(doc) {
 // Best-effort guess at "whose letter is this" for the Drive filename/sheet row and the documents
 // list — every template's fields are different, so rather than hard-coding "Employee Name" vs
 // "Intern Full Name" per template, just take the first field whose label mentions "name" at all.
-function derivePrimaryName(fields, values) {
+function derivePrimaryName(fields, values, primaryField) {
+  // A template can name its own field (the Job Description has no "name" in any label, so the
+  // guess below would file every one as "Untitled").
+  if (primaryField && (values[primaryField] || "").trim()) return values[primaryField].trim();
   const nameField = fields.find((f) => /name/i.test(f.label));
   const value = nameField && values[nameField.key];
   return (value || "").trim() || "Untitled";
@@ -44,12 +47,16 @@ documentsRouter.post("/", async (req, res) => {
   if (typeof values !== "object" || values === null) {
     return res.status(400).json({ error: "values (an object of field -> text) is required" });
   }
+  const missing = missingRequiredFields(templateId, values);
+  if (missing.length) {
+    return res.status(400).json({ error: `Please fill in: ${missing.join(", ")}`, missing });
+  }
 
   try {
     const { fields } = getTemplateFields(templateId);
     const docxBuffer = renderTemplateDocx(templateId, values);
     const { pdf: pdfBuffer } = await docxToPdf(docxBuffer, { templateId });
-    const name = derivePrimaryName(fields, values);
+    const name = derivePrimaryName(fields, values, meta.primaryField);
 
     const document = store.createDocument({
       id: nanoid(),
@@ -89,12 +96,18 @@ documentsRouter.patch("/:id", async (req, res) => {
     return res.status(400).json({ error: "values (an object of field -> text) is required" });
   }
 
+  const mergedForCheck = { ...existing.values, ...values };
+  const missingOnEdit = missingRequiredFields(existing.templateId, mergedForCheck);
+  if (missingOnEdit.length) {
+    return res.status(400).json({ error: `Please fill in: ${missingOnEdit.join(", ")}`, missing: missingOnEdit });
+  }
+
   try {
     const mergedValues = { ...existing.values, ...values };
     const { fields } = getTemplateFields(existing.templateId);
     const docxBuffer = renderTemplateDocx(existing.templateId, mergedValues);
     const { pdf: pdfBuffer } = await docxToPdf(docxBuffer, { templateId: existing.templateId });
-    const name = derivePrimaryName(fields, mergedValues);
+    const name = derivePrimaryName(fields, mergedValues, getTemplateMeta(existing.templateId)?.primaryField);
 
     const document = store.updateDocument(existing.id, {
       values: mergedValues,

@@ -184,11 +184,12 @@ function wrapHtml(bodyHtml) {
 </html>`;
 }
 
-// A template that carries its own header/footer artwork as two named media files (the Job
-// Description: the letters' logo + rule, and red contact bar, as REAL Word header/footer parts)
-// has no use for the letterhead overlay - mammoth just ignores headers and footers entirely, so
-// without this the fallback PDF would come out with no logo and no footer at all. Chromium can
-// repeat a header/footer on every page natively, which is exactly what a Word header is.
+// A template that carries its own header artwork as a named media file (the Job Description: the
+// letters' logo + rule as a REAL Word header) has no use for the letterhead overlay - mammoth
+// ignores headers and footers entirely, so without this the fallback PDF would have no logo and
+// no footer at all. Chromium can repeat a header/footer on every page natively, which is exactly
+// what a Word header/footer is. The footer is the plain text one the .docx carries (company line
+// + page numbers), read straight out of footer1.xml.
 function extractBands(docxBuffer) {
   const zip = new PizZip(docxBuffer);
   const read = (name) => {
@@ -196,17 +197,27 @@ function extractBands(docxBuffer) {
     return f ? `data:image/png;base64,${Buffer.from(f.asUint8Array()).toString("base64")}` : null;
   };
   const header = read("band-header.png");
-  const footer = read("band-footer.png");
-  return header && footer ? { header, footer } : null;
+  if (!header) return null;
+  const footerXml = zip.file("word/footer1.xml")?.asText() || "";
+  // Everything up to the PAGE field: "Little Nap Designs Pvt. Ltd.  |  www.littlenap.in  |  Page "
+  const footerText = [...footerXml.split("<w:instrText")[0].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)]
+    .map((m) => m[1])
+    .join("");
+  return { header, footerText };
 }
 
-// Heights come from the .docx's own geometry (build-job-description.py): the bands are full A4
-// width, 296/1819 and 186/1819 of it tall, and the page margins clear them.
+// Heights come from the .docx's own geometry (build-job-description.py): the header band is full
+// A4 width and 296/1819 of it tall, and the page margins clear it.
 const BAND_TOP_MARGIN = "39.7mm"; // 2250 twips
-const BAND_BOTTOM_MARGIN = "26.5mm"; // 1500 twips
+const BAND_BOTTOM_MARGIN = "24.7mm"; // 1400 twips
 
 function bandTemplate(dataUri, heightMm) {
   return `<div style="width:210mm;height:${heightMm}mm;margin:0;padding:0;font-size:0;line-height:0;-webkit-print-color-adjust:exact"><img src="${dataUri}" style="display:block;width:210mm;height:${heightMm}mm"></div>`;
+}
+
+function textFooterTemplate(text) {
+  const safe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return `<div style="flex:1;margin:0 19.4mm 9mm;padding-top:5px;border-top:0.75pt solid #002060;text-align:center;font-family:Sylfaen,Georgia,serif;font-size:9pt;color:#555;-webkit-print-color-adjust:exact">${safe}<span class="pageNumber"></span> of <span class="totalPages"></span></div>`;
 }
 
 async function docxToPdfLocal(docxBuffer, backgroundImages) {
@@ -226,7 +237,7 @@ async function docxToPdfLocal(docxBuffer, backgroundImages) {
       ...(bands && {
         displayHeaderFooter: true,
         headerTemplate: bandTemplate(bands.header, 34.2),
-        footerTemplate: bandTemplate(bands.footer, 21.5),
+        footerTemplate: textFooterTemplate(bands.footerText),
       }),
       margin: {
         top: bands ? BAND_TOP_MARGIN : hasLetterhead ? PAGE_TOP_MARGIN : NO_IMAGE_TOP_MARGIN,

@@ -197,6 +197,43 @@ function parseTimeRangeToSubvalues(value) {
   return { from: to24(m[1], m[2], m[3]), to: to24(m[4], m[5], m[6]) };
 }
 
+// Mirrors validateTemplateValues in backend/src/data/templateFields.js, on the form's own state
+// (dates are ISO "2026-09-15" here, amounts "3,60,000"), so the person sees every problem before
+// anything is sent. The server checks the same rules again on what actually arrives.
+function findProblems(template, values) {
+  const problems = [];
+  const badKeys = new Set();
+  const filled = (key) => String(values[key] ?? "").trim();
+  const missing = template.fields.filter((f) => f.required && !filled(f.key));
+  if (missing.length) {
+    problems.push(`Please fill in: ${missing.map((f) => f.label).join(", ")}`);
+    missing.forEach((f) => badKeys.add(f.key));
+  }
+  for (const f of template.fields) {
+    if (f.format && filled(f.key) && !new RegExp(f.format.pattern).test(filled(f.key))) {
+      problems.push(f.format.message);
+      badKeys.add(f.key);
+    }
+  }
+  const amount = (k) => (filled(k).replace(/\D/g, "") ? Number(filled(k).replace(/\D/g, "")) : null);
+  for (const rule of template.rules || []) {
+    if (rule.type === "after") {
+      const a = filled(rule.earlier), b = filled(rule.later);
+      if (a && b && (rule.orEqual ? b < a : b <= a)) {
+        problems.push(rule.message);
+        badKeys.add(rule.later);
+      }
+    } else if (rule.type === "greater") {
+      const a = amount(rule.smaller), b = amount(rule.larger);
+      if (a !== null && b !== null && b <= a) {
+        problems.push(rule.message);
+        badKeys.add(rule.larger);
+      }
+    }
+  }
+  return { problems, badKeys: [...badKeys] };
+}
+
 function toSubmitValues(fields, values) {
   const out = { ...values };
   for (const field of fields) {
@@ -318,7 +355,7 @@ function buildFormEntries(fields) {
       entries.push({ type: "row", component: suffixMatch[1], roles: { value: field, annual: fields[i + 1] } });
       i += 2;
     } else if (fields[i + 1]?.key === `Annual ${field.key}`) {
-      entries.push({ type: "row", component: field.key, roles: { value: field, annual: fields[i + 1] } });
+      entries.push({ type: "row", component: field.label, roles: { value: field, annual: fields[i + 1] } });
       i += 2;
     } else {
       entries.push({ type: "field", field });
@@ -463,6 +500,21 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
     return <SignatureField value={value} onChange={(v) => setField(field.key, v)} style={style} />;
   }
 
+  if (kind === "email" || kind === "phone") {
+    return (
+      <input
+        type={kind === "email" ? "email" : "tel"}
+        inputMode={kind === "email" ? "email" : "tel"}
+        autoComplete="off"
+        value={value || ""}
+        onChange={(e) => setField(field.key, e.target.value)}
+        maxLength={field.maxLength}
+        placeholder={field.hint || undefined}
+        style={style}
+      />
+    );
+  }
+
   if (kind === "time") {
     return <input type="time" value={value || ""} onChange={(e) => setField(field.key, e.target.value)} style={style} />;
   }
@@ -592,15 +644,13 @@ export default function Documents() {
   };
 
   const generate = async () => {
-    // Same rule the server enforces (missingRequiredFields in documentTemplates.js), checked here
-    // first so the person sees WHICH boxes to fill instead of a bare request failure.
-    const missing = selectedTemplate.fields
-      .filter((f) => f.required && !String(values[f.key] ?? "").trim())
-      .map((f) => f.key);
-    if (missing.length) {
-      setMissingKeys(missing);
-      setError(`Please fill in: ${selectedTemplate.fields.filter((f) => missing.includes(f.key)).map((f) => f.label).join(", ")}`);
-      document.getElementById(`field-${missing[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Same rules the server enforces (templateFields.js), checked here first so the person sees
+    // WHICH boxes are wrong instead of a bare request failure.
+    const { problems, badKeys } = findProblems(selectedTemplate, values);
+    if (problems.length) {
+      setMissingKeys(badKeys);
+      setError(problems.join(" \u00B7 "));
+      document.getElementById(`field-${badKeys[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
     setMissingKeys([]);
@@ -820,11 +870,16 @@ export default function Documents() {
                         <tbody>
                           {entry.rows.map((row) => (
                             <tr key={row.component}>
-                              <td style={salaryLabelTdStyle}>{row.component}</td>
+                              <td style={salaryLabelTdStyle}>
+                                {row.component}
+                                {Object.values(row.roles).some((f) => f?.required) && (
+                                  <span style={{ color: "var(--rust)", marginLeft: 3 }} title="Required">*</span>
+                                )}
+                              </td>
                               {entry.columns.map((role) => {
                                 const field = row.roles[role];
                                 return (
-                                  <td key={role} style={salaryTdStyle}>
+                                  <td key={role} id={field ? `field-${field.key}` : undefined} style={salaryTdStyle}>
                                     {field && (
                                       <FieldInput
                                         field={field}
@@ -832,7 +887,7 @@ export default function Documents() {
                                         setField={setField}
                                         onFieldBlur={onFieldBlur}
                                         forceMoney
-                                        style={salaryInputStyle}
+                                        style={missingKeys.includes(field.key) ? { ...salaryInputStyle, borderColor: "var(--rust)" } : salaryInputStyle}
                                       />
                                     )}
                                   </td>

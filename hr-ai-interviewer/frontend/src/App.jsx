@@ -33,7 +33,7 @@ const tabStyle = (active) => ({
   cursor: "pointer",
   background: active ? "var(--surface)" : "transparent",
   color: active ? "var(--accent)" : "var(--muted)",
-  boxShadow: active ? "0 1px 3px rgba(33,31,28,0.08)" : "none",
+  boxShadow: active ? "0 2px 8px -2px rgba(20,24,40,0.16)" : "none",
 });
 
 // An "?appraisal=<token>" link is an ordinary employee opening their own appraisal form, not HR
@@ -95,7 +95,7 @@ function HrApp() {
 
   return (
     <div style={{ minHeight: "100vh" }}>
-      <header style={{ borderBottom: "1px solid var(--border)", padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+      <header className="glass-bar" style={{ borderBottom: "1px solid var(--border)", padding: "14px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           {step !== "home" && (
             <button onClick={() => setStep("home")} aria-label="Back to home" style={iconBtnStyle}>
@@ -138,7 +138,7 @@ function HrApp() {
             <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Smart Hiring Assistant</div>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 4, background: "var(--surface-raised)", borderRadius: "var(--radius-pill)", padding: 4 }}>
+        <div className="glass-segment" style={{ display: "flex", alignItems: "center", gap: 4, background: "var(--surface-raised)", borderRadius: "var(--radius-pill)", padding: 4, flexWrap: "wrap" }}>
           <button style={tabStyle(step === "home")} onClick={() => setStep("home")}>Home</button>
           <button style={tabStyle(step === "setup")} onClick={() => setStep("setup")}>Setup</button>
           <button style={tabStyle(step === "results")} onClick={() => setStep("results")} disabled={candidates.length === 0}>

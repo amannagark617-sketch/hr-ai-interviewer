@@ -5,8 +5,10 @@
 Laid out the way the letters are, because HR's complaint was that the JD "looks different":
 
   * Header  - the letters' own logo + grey rule, as a real Word header (full page width).
-  * Footer  - the letters' own red contact bar + address, as a real Word footer, so it sits at the
-              BOTTOM of every page instead of floating mid-page after the last paragraph.
+  * Footer  - a plain one: thin navy rule, company line and "Page X of Y". Deliberately NOT the
+              letters' red contact bar - HR did not want letterhead-style artwork at the foot of a
+              JD. It is still a real Word footer, so it sits at the BOTTOM of every page instead
+              of floating mid-page after the last paragraph.
   * Title   - 14pt navy letter-spaced caps with the short navy rule under it (Offer Letter).
   * Tables  - black TableGrid borders, a navy header bar, a F4F7FB label column (Offer Letter).
   * Headings- 11pt bold navy, no caps, no rule (Appointment Letter's "Heading9").
@@ -44,8 +46,6 @@ TABLE_W = 9696                           # what the Offer Letter's tables use
 EMU_CM = 360000
 BAND_W_EMU = int(21 * EMU_CM)            # full A4 width
 HDR_H_EMU = round(BAND_W_EMU * 296 / 1819)
-FTR_H_EMU = round(BAND_W_EMU * 186 / 1819)
-PAGE_H_EMU = int(29.7 * EMU_CM)
 
 LINK = 'https://links.littlenap.invalid/'
 # (rId, media file, link key, alt text) - rIds are chosen clear of the base package's own.
@@ -295,13 +295,25 @@ base_hdr = zin.read('word/header1.xml').decode('utf8')
 root_open = base_hdr[:base_hdr.index('>', base_hdr.index('<w:hdr')) + 1]
 header_xml = root_open + band_paragraph(
     band_drawing('rId1', BAND_W_EMU, HDR_H_EMU, 0, 'Little Nap Recliners header', 2001)) + '</w:hdr>'
-footer_xml = root_open.replace('<w:hdr', '<w:ftr') + band_paragraph(
-    band_drawing('rId1', BAND_W_EMU, FTR_H_EMU, PAGE_H_EMU - FTR_H_EMU,
-                 'Little Nap Recliners footer', 2002)) + '</w:ftr>'
+
+
+def page_field(instr):
+    """A live PAGE / NUMPAGES field, so the footer counts pages in Word, Drive and LibreOffice."""
+    r = rpr(size=SZ_CELL, color=GREY)
+    return (f'<w:r>{r}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{r}<w:instrText xml:space="preserve"> {instr} '
+            f'</w:instrText></w:r><w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{r}<w:t>1</w:t></w:r>'
+            f'<w:r>{r}<w:fldChar w:fldCharType="end"/></w:r>')
+
+
+FOOTER_LINE = 'Little Nap Designs Pvt. Ltd.  |  www.littlenap.in  |  Page '
+footer_xml = (root_open.replace('<w:hdr', '<w:ftr')
+              + '<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="6" w:space="6" w:color="002060"/></w:pBdr>'
+              + '<w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr>'
+              + run(FOOTER_LINE, size=SZ_CELL, color=GREY) + page_field('PAGE')
+              + run(' of ', size=SZ_CELL, color=GREY) + page_field('NUMPAGES') + '</w:p></w:ftr>')
 rels_hdr = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/'
             'package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
             '2006/relationships/image" Target="media/band-header.png"/></Relationships>')
-rels_ftr = rels_hdr.replace('band-header.png', 'band-footer.png')
 
 # ------------------------------------------------------------ document.xml
 xml = zin.read('word/document.xml').decode('utf8')
@@ -309,8 +321,8 @@ sectpr = ('<w:sectPr>'
           f'<w:headerReference w:type="default" r:id="{RID_HEADER}"/>'
           f'<w:footerReference w:type="default" r:id="{RID_FOOTER}"/>'
           '<w:pgSz w:w="11906" w:h="16838"/>'
-          f'<w:pgMar w:top="2250" w:right="{MARGIN_LR}" w:bottom="1500" w:left="{MARGIN_LR}" '
-          'w:header="0" w:footer="0" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>')
+          f'<w:pgMar w:top="2250" w:right="{MARGIN_LR}" w:bottom="1400" w:left="{MARGIN_LR}" '
+          'w:header="0" w:footer="600" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>')
 head = xml[:xml.index('<w:body>') + len('<w:body>')]
 new_xml = head + ''.join(body) + sectpr + '</w:body></w:document>'
 
@@ -349,9 +361,7 @@ with zipfile.ZipFile(OUT, 'w', zipfile.ZIP_DEFLATED) as zout:
             data = ct.encode('utf8')
         zout.writestr(item, data)
     zout.writestr('word/footer1.xml', footer_xml.encode('utf8'))
-    zout.writestr('word/_rels/footer1.xml.rels', rels_ftr.encode('utf8'))
     zout.write(os.path.join(ASSETS, 'band-header.png'), 'word/media/band-header.png')
-    zout.write(os.path.join(ASSETS, 'band-footer.png'), 'word/media/band-footer.png')
     for _, f, key, _ in ICONS:
         zout.write(os.path.join(ASSETS, f), f'word/media/{f}')
 

@@ -12,13 +12,14 @@ python3 ../../../docs/templates/build-job-description.py \
 
 - `confirmation-letter.docx` is the base, used only for `styles.xml` (real Heading1-4
   definitions), `numbering.xml`, fonts and theme. Its letterhead header part is replaced.
-- `assets/band-header.png` / `band-footer.png` are the letters' own logo + rule and red contact
-  bar, cut from the letterhead artwork with the grey swoosh flattened out. They go in as a real
-  Word header and footer, so the footer sits at the bottom of every page.
+- `assets/band-header.png` is the letters' own logo + rule, cut from the letterhead artwork, and
+  goes in as a real Word header. The footer is plain text (navy rule, company line, "Page X of Y")
+  rather than the letters' red contact bar - HR asked for no letterhead-style footer on a JD.
 - `assets/icon-*.png` are the brand glyphs (from the `simple-icons` package) on brand-colour tiles.
-- The script prints the placeholder list it produced. Those names are what `documentTemplates.js`
-  keys `FIELD_CHAR_LIMITS`, `FIELD_DEFAULTS`, `FIELD_KINDS`, `FIELD_HINTS`, `REQUIRED_FIELDS`,
-  `MULTILINE_FIELDS` and `BULLET_FIELDS` on - rename one here and it has to be renamed there too.
+- The script prints the placeholder list it produced. Those names are what the field rules are
+  keyed on: labels, hints, required fields, formats and date/amount rules for EVERY template live
+  in `backend/src/data/templateFields.js`; character limits, defaults, multi-line and bullet
+  fields in `documentTemplates.js`. Rename a placeholder and it has to be renamed there too.
 - Run sizes must stay within the four the letters use (28 / 22 / 21 / 18); the script's header
   says why.
 

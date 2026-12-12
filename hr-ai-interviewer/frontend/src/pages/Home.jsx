@@ -58,7 +58,7 @@ export default function Home({ candidates, onNavigate }) {
           border: "1px solid var(--border-soft)",
           background: bannerImage
             ? `center / cover no-repeat url(${bannerImage})`
-            : "var(--surface-raised)",
+            : "var(--surface)",
           display: "flex",
           flexDirection: "column",
         }}

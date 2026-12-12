@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { nanoid } from "nanoid";
 import { store } from "../data/store.js";
-import { DOCUMENT_TEMPLATES, getTemplateMeta, getTemplateFields, renderTemplateDocx, missingRequiredFields } from "../services/documentTemplates.js";
+import { DOCUMENT_TEMPLATES, getTemplateMeta, getTemplateFields, renderTemplateDocx, validateTemplate } from "../services/documentTemplates.js";
 import { docxToPdf } from "../services/docxToPdf.js";
 import { saveGeneratedDocument } from "../services/sheetsService.js";
 
@@ -47,10 +47,8 @@ documentsRouter.post("/", async (req, res) => {
   if (typeof values !== "object" || values === null) {
     return res.status(400).json({ error: "values (an object of field -> text) is required" });
   }
-  const missing = missingRequiredFields(templateId, values);
-  if (missing.length) {
-    return res.status(400).json({ error: `Please fill in: ${missing.join(", ")}`, missing });
-  }
+  const { problems, missing } = validateTemplate(templateId, values);
+  if (problems.length) return res.status(400).json({ error: problems.join(". "), problems, missing });
 
   try {
     const { fields } = getTemplateFields(templateId);
@@ -97,9 +95,9 @@ documentsRouter.patch("/:id", async (req, res) => {
   }
 
   const mergedForCheck = { ...existing.values, ...values };
-  const missingOnEdit = missingRequiredFields(existing.templateId, mergedForCheck);
-  if (missingOnEdit.length) {
-    return res.status(400).json({ error: `Please fill in: ${missingOnEdit.join(", ")}`, missing: missingOnEdit });
+  const check = validateTemplate(existing.templateId, mergedForCheck);
+  if (check.problems.length) {
+    return res.status(400).json({ error: check.problems.join(". "), problems: check.problems, missing: check.missing });
   }
 
   try {

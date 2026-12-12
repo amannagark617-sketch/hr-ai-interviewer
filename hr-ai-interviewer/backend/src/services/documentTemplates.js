@@ -5,6 +5,10 @@ import PizZip from "pizzip";
 import Docxtemplater from "docxtemplater";
 import ImageModule from "docxtemplater-image-module-free";
 import { COMPANY_LINKS, LINK_PLACEHOLDER_PREFIX } from "../data/companyLinks.js";
+import {
+  FIELD_LABELS, FIELD_KINDS, FIELD_HINTS, FIELD_FORMATS, FIELD_RULES, REQUIRED_FIELDS, EXTRA_DEFAULTS,
+  PRUNE_EMPTY_BULLETS, validateTemplateValues,
+} from "../data/templateFields.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES_DIR = path.join(__dirname, "..", "templates");
@@ -205,54 +209,16 @@ const MULTILINE_FIELDS = {
 
 const ZERO_ROWS = ["Conveyance", "Special Allowances", "Medical Allowance", "Bonus", "Employee LWF", "Company LWF"];
 const DASH_ROWS = ["Employee ESIC", "Company ESIC"];
-// How the FORM should collect a field, when the label-based guess in Documents.jsx would get it
-// wrong. That guess is a regex over the label, and these labels trip it:
-//   "Salary Range"            matches /salary/  -> digits-only rupee box, so "25,000 - 35,000 +
-//                              incentives" (the normal way a range is written) cannot be typed
-//   "Working Days and Hours"  matches /hours/   -> two clock pickers, so "Monday to Saturday" has
-//                              nowhere to go
-//   "Offer Validity Time"     matches /time/    -> a from/to PAIR of pickers, but the letter reads
-//                              "valid till <date> till <time>" - one time - so it printed
-//                              "till 09:00 AM to 06:00 PM"
-// "text" = a plain free-text box; "time" = one clock picker.
-const FIELD_KINDS = {
-  "job-description": { "Salary Range": "text", "Working Days and Hours": "text" },
-  "offer-letter": { "Offer Validity Time": "time" },
-};
-
-// Greyed example text shown in an empty box, for fields that have no default to show instead.
-const FIELD_HINTS = {
-  "job-description": {
-    "Job Title": "e.g. Senior Sales Executive",
-    Department: "e.g. Sales",
-    Location: "e.g. Ghitorni, New Delhi",
-    "Reports To": "e.g. Regional Sales Manager",
-    "Salary Range": "e.g. \u20B925,000 \u2013 \u20B935,000 per month + incentives",
-    "Job Brief": "Two or three sentences: what the role is and why it matters to the business.",
-    "Key Responsibilities": "One responsibility per line. Bullets are added for you.",
-    "Skills Required": "One requirement per line. Bullets are added for you.",
-  },
-};
-
-// A JD missing any of these is not worth publishing: no title or brief means nothing to apply
-// for, and without responsibilities and skills a candidate cannot tell if they fit. Everything
-// else has a sensible default or is genuinely optional.
-const REQUIRED_FIELDS = {
-  "job-description": new Set(["Job Title", "Department", "Location", "Job Brief", "Key Responsibilities", "Skills Required"]),
-};
-
 // Fields whose lines are list items: every non-blank line becomes "\u2022 <line>", whatever
 // bullet (or none) the person typed - pasted lists arrive with -, *, \u25AA, \u25CF or nothing.
 const BULLET_FIELDS = {
   "job-description": new Set(["Key Responsibilities", "Skills Required"]),
 };
 
-// Returns the labels of required fields left empty (blank, or whitespace only). The form checks
-// this before submitting; the route checks it again, since a direct API call skips the form.
-export function missingRequiredFields(templateId, values) {
-  const required = REQUIRED_FIELDS[templateId];
-  if (!required) return [];
-  return [...required].filter((key) => !String(values?.[key] ?? "").trim());
+// Every problem with a submission (blank required field, bad format, dates or amounts that
+// contradict each other). The routes refuse to generate while this returns anything.
+export function validateTemplate(templateId, values) {
+  return validateTemplateValues(templateId, values, getTemplateFields(templateId).fields);
 }
 
 // Clauses 16-18 of the Appointment Letter (non-compete, non-solicitation, liquidated damages,
@@ -269,6 +235,7 @@ const APPOINTMENT_COVENANT_DEFAULTS = {
 const FIELD_DEFAULTS = {
   "job-description": JOB_DESCRIPTION_DEFAULTS,
   "appointment-letter": APPOINTMENT_COVENANT_DEFAULTS,
+  ...EXTRA_DEFAULTS,
   "offer-letter": Object.fromEntries([
     ...ZERO_ROWS.flatMap((r) => [[`${r} - Monthly`, "0"], [`${r} - Annual`, "0"]]),
     ...DASH_ROWS.flatMap((r) => [[`${r} - Monthly`, "–"], [`${r} - Annual`, "–"]]),
@@ -321,17 +288,18 @@ export function getTemplateFields(templateId) {
     seen.add(key);
     fields.push({
       key,
-      label: displayLabel(key),
+      label: FIELD_LABELS[meta.id]?.[key] ?? displayLabel(key),
       maxLength: FIELD_CHAR_LIMITS[meta.id]?.[key] ?? DEFAULT_MAX_LENGTH,
       isImage: isImageTag || IMAGE_FIELDS[meta.id]?.has(key) || false,
       multiline: MULTILINE_FIELDS[meta.id]?.has(key) || false,
       kind: FIELD_KINDS[meta.id]?.[key],
       hint: FIELD_HINTS[meta.id]?.[key] ?? "",
-      required: REQUIRED_FIELDS[meta.id]?.has(key) || false,
+      required: REQUIRED_FIELDS[meta.id]?.includes(key) || false,
+      format: FIELD_FORMATS[meta.id]?.[key],
       defaultValue: FIELD_DEFAULTS[meta.id]?.[key] ?? "",
     });
   }
-  return { id: meta.id, name: meta.name, fields };
+  return { id: meta.id, name: meta.name, fields, rules: FIELD_RULES[meta.id] || [] };
 }
 
 // Word (and every layout engine) only ever breaks a line at whitespace/hyphens — an unbroken run
@@ -384,6 +352,21 @@ function bulletize(text) {
     .filter(Boolean)
     .map((line) => `\u2022 ${line}`)
     .join("\n");
+}
+
+// A paragraph whose only text is a bullet character is an optional bullet left blank. Only leaf
+// paragraphs are touched (none containing another paragraph, a drawing or a text box), so the
+// non-greedy match can never cut a paragraph in half.
+function pruneEmptyBullets(zip) {
+  const docPath = "word/document.xml";
+  const xml = zip.file(docPath)?.asText();
+  if (!xml) return;
+  const pruned = xml.replace(/<w:p[ >][\s\S]*?<\/w:p>/g, (para) => {
+    if (/<w:p[ >]/.test(para.slice(4)) || /<w:drawing|<w:pict|<w:txbxContent/.test(para)) return para;
+    const text = [...para.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join("").trim();
+    return /^[\u2022\u00B7\u25AA\u25CF]$/.test(text) ? "" : para;
+  });
+  zip.file(docPath, pruned);
 }
 
 // The JD's icon strip is hyperlinks written against a marker host (see companyLinks.js). At render
@@ -441,6 +424,8 @@ export function renderTemplateDocx(templateId, values) {
     }
     let text = decodeHtmlEntities(value);
     if (BULLET_FIELDS[meta.id]?.has(key)) text = bulletize(text);
+    // The template already prints a "•" before these; a pasted "• Handled..." would show two.
+    if (PRUNE_EMPTY_BULLETS.has(meta.id)) text = text.replace(/^\s*[-*\u2022\u00B7\u25AA\u25CF]+\s*/, "");
     const clamped = maxLength ? text.slice(0, maxLength) : text;
     data[key] = insertBreakOpportunities(clamped);
   }
@@ -450,5 +435,6 @@ export function renderTemplateDocx(templateId, values) {
   doc.render(data);
   const zip = doc.getZip();
   if (meta.id === "job-description") applyCompanyLinks(zip);
+  if (PRUNE_EMPTY_BULLETS.has(meta.id)) pruneEmptyBullets(zip);
   return zip.generate({ type: "nodebuffer" });
 }

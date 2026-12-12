@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 import { store } from "../data/store.js";
 import { DOCUMENT_TEMPLATES, getTemplateMeta, getTemplateFields, renderTemplateDocx, validateTemplate } from "../services/documentTemplates.js";
 import { docxToPdf } from "../services/docxToPdf.js";
-import { saveGeneratedDocument } from "../services/sheetsService.js";
+import { saveGeneratedDocument, listGeneratedDocuments } from "../services/sheetsService.js";
 
 export const documentsRouter = Router();
 
@@ -30,6 +30,90 @@ function derivePrimaryName(fields, values, primaryField) {
 documentsRouter.get("/templates", (req, res) => {
   const templates = DOCUMENT_TEMPLATES.map((t) => getTemplateFields(t.id));
   res.json({ templates });
+});
+
+// "12 Dec 2026, 14:05:33 IST" (how Code.gs's nowInIst writes it) -> ISO. Anything else that
+// Date can read is accepted too; unreadable text comes back as null rather than a wrong date.
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function parseIstTimestamp(text) {
+  const m = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4}), (\d{2}):(\d{2}):(\d{2})/.exec(String(text || "").trim());
+  if (m) {
+    const month = MONTHS.indexOf(m[2].toLowerCase());
+    if (month >= 0) {
+      const iso = `${m[3]}-${String(month + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}T${m[4]}:${m[5]}:${m[6]}+05:30`;
+      return new Date(iso).toISOString();
+    }
+  }
+  const t = Date.parse(text);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+// Every document ever generated, newest first, for the Dashboard's "Generated documents" list.
+// Two sources, merged by document ID:
+//  - the Sheet's "Generated Documents" tab: permanent, survives restarts, has the Drive links and
+//    every field value (so an old letter can be opened back in its form). A letter edited and
+//    regenerated has one row per version; the newest wins.
+//  - this server's memory: everything generated since it started, including letters whose Drive
+//    save failed (those are still downloadable from the app itself) and edits not yet in the Sheet.
+// If the Sheet can't be read (not configured, or an Apps Script deployed before this existed),
+// the memory list is still returned, with `history` saying why it is short.
+documentsRouter.get("/history", async (req, res) => {
+  const byId = new Map();
+  let history = { available: true, message: "" };
+
+  try {
+    const rows = await listGeneratedDocuments();
+    if (rows === null) {
+      history = {
+        available: false,
+        message:
+          "Only documents generated since the app last restarted are shown. Redeploy the latest Apps Script to see every document ever generated.",
+      };
+    } else {
+      const versionCount = new Map();
+      for (const row of rows) versionCount.set(row.id, (versionCount.get(row.id) || 0) + 1);
+      for (const row of rows) {
+        const generatedAt = parseIstTimestamp(row.generatedAt);
+        const previous = byId.get(row.id);
+        if (previous && (previous.generatedAt || "") > (generatedAt || "")) continue;
+        byId.set(row.id, {
+          id: row.id,
+          templateId: DOCUMENT_TEMPLATES.find((t) => t.name === row.templateName)?.id || null,
+          templateName: row.templateName,
+          name: row.name || "Untitled",
+          generatedAt,
+          docxUrl: row.docxUrl || null,
+          pdfUrl: row.pdfUrl || null,
+          values: row.values || {},
+          versions: versionCount.get(row.id),
+          inApp: false,
+        });
+      }
+    }
+  } catch (err) {
+    console.error("[documents] Could not read document history from the Sheet:", err.message);
+    history = { available: false, message: "The Google Sheet couldn't be read just now, so only recent documents are shown." };
+  }
+
+  for (const doc of store.listDocuments()) {
+    const fromSheet = byId.get(doc.id);
+    byId.set(doc.id, {
+      id: doc.id,
+      templateId: doc.templateId,
+      templateName: doc.templateName,
+      name: doc.name || "Untitled",
+      generatedAt: [fromSheet?.generatedAt, doc.updatedAt || doc.createdAt].filter(Boolean).sort().pop(),
+      // Drive links from this session's save if it worked, else from the Sheet's last version.
+      docxUrl: doc.driveDocxUrl || fromSheet?.docxUrl || null,
+      pdfUrl: doc.drivePdfUrl || fromSheet?.pdfUrl || null,
+      values: doc.values || fromSheet?.values || {},
+      versions: fromSheet?.versions || 1,
+      inApp: true,
+    });
+  }
+
+  const documents = [...byId.values()].sort((a, b) => (b.generatedAt || "").localeCompare(a.generatedAt || ""));
+  res.json({ documents, history });
 });
 
 documentsRouter.get("/", (req, res) => {

@@ -346,6 +346,30 @@ function saveGeneratedDocument(doc) {
   return jsonResponse({ ok: true, docxUrl: docxFile.getUrl(), pdfUrl: pdfFile.getUrl() });
 }
 
+// Every generated letter, for the app's "Generated documents" list on the Dashboard - the app's
+// own list lives in memory and empties on every restart, this tab does not. A letter edited and
+// regenerated appears once per version (same ID); the app keeps the newest. Display values are
+// read so the "Generated at" text comes back exactly as written.
+function listGeneratedDocuments() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(DOCUMENTS_TAB);
+  if (!sheet || sheet.getLastRow() < 2) return jsonResponse({ ok: true, documents: [] });
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, DOCUMENTS_HEADERS.length).getDisplayValues();
+  const documents = rows
+    .filter(function (r) {
+      return r[0];
+    })
+    .map(function (r) {
+      let values = {};
+      try {
+        values = JSON.parse(r[6] || "{}");
+      } catch (err) {
+        // An unreadable audit column only costs "open in form" for that one row.
+      }
+      return { id: r[0], templateName: r[1], name: r[2], generatedAt: r[3], docxUrl: r[4], pdfUrl: r[5], values: values };
+    });
+  return jsonResponse({ ok: true, documents: documents });
+}
+
 function handleConvertDocxToPdf(body) {
   if (!body.docxBase64) return jsonResponse({ ok: false, error: "docxBase64 is required" });
   try {
@@ -467,6 +491,13 @@ function doGet(e) {
       createdAt: r[9],
     }));
     return jsonResponse({ ok: true, callbacks });
+  }
+
+  if (params.action === "listGeneratedDocuments") {
+    if (params.secret !== SECRET) {
+      return jsonResponse({ ok: false, error: "Unauthorized" });
+    }
+    return listGeneratedDocuments();
   }
 
   if (params.action === "listAppraisals") {

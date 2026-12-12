@@ -82,6 +82,8 @@ export const api = {
   // documentTemplates.js), filled in, and generated as a matching .docx + .pdf pair.
   listDocumentTemplates: () => request("/documents/templates"),
   listDocuments: () => request("/documents"),
+  // Every document ever generated (Sheet history + this server's memory) - see the Dashboard.
+  documentHistory: () => request("/documents/history"),
   generateDocument: (templateId, values) =>
     request("/documents", { method: "POST", body: JSON.stringify({ templateId, values }) }),
   updateDocument: (id, values) =>

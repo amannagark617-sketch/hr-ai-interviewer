@@ -564,7 +564,11 @@ function FieldInput({ field, values, setField, onFieldBlur, forceMoney, style })
   );
 }
 
-export default function Documents() {
+// openRequest: a document picked on the Dashboard's "Generated documents" list. If this server
+// still holds it, it opens for editing exactly like the Edit button below; if not (generated before
+// the last restart), it opens as a pre-filled copy - every field as it was - and generating saves a
+// new document beside the original.
+export default function Documents({ openRequest, onOpenHandled }) {
   const [templates, setTemplates] = useState(null);
   const [documents, setDocuments] = useState([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState(null);
@@ -575,6 +579,7 @@ export default function Documents() {
   const [error, setError] = useState("");
   // Keys of required fields left empty at the last Generate attempt - drives the red label.
   const [missingKeys, setMissingKeys] = useState([]);
+  const [notice, setNotice] = useState("");
 
   const loadTemplates = () =>
     api.listDocumentTemplates().then((r) => setTemplates(r.templates)).catch((e) => setError(e.message));
@@ -594,9 +599,10 @@ export default function Documents() {
     setResult(null);
     setError("");
     setMissingKeys([]);
+    setNotice("");
   };
 
-  const openExisting = (doc) => {
+  const openExisting = (doc, { asCopy = false } = {}) => {
     setSelectedTemplateId(doc.templateId);
     const template = templates?.find((t) => t.id === doc.templateId);
     const initialValues = { ...(doc.values || {}) };
@@ -613,10 +619,40 @@ export default function Documents() {
       }
     }
     setValues(initialValues);
-    setEditingDocId(doc.id);
-    setResult(doc);
+    setEditingDocId(asCopy ? null : doc.id);
+    setResult(asCopy ? null : doc);
     setError("");
+    setMissingKeys([]);
   };
+
+  useEffect(() => {
+    if (!openRequest || !templates) return;
+    let cancelled = false;
+    (async () => {
+      let live = null;
+      if (openRequest.inApp) {
+        const r = await api.listDocuments().catch(() => null);
+        if (r) setDocuments(r.documents);
+        live = r?.documents?.find((d) => d.id === openRequest.id) || null;
+      }
+      if (cancelled) return;
+      if (live) {
+        openExisting(live);
+        setNotice("");
+      } else {
+        openExisting(openRequest, { asCopy: true });
+        setNotice(
+          `Opened a copy of "${openRequest.name}" (${openRequest.templateName}) with every field filled in as it was. ` +
+            "Change what you need and generate - it is saved as a new document, and the original stays as it was."
+        );
+      }
+      onOpenHandled?.();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [openRequest, templates]);
 
   const backToTemplates = () => {
     setSelectedTemplateId(null);
@@ -624,6 +660,7 @@ export default function Documents() {
     setEditingDocId(null);
     setResult(null);
     setError("");
+    setNotice("");
   };
 
   const setField = (key, v) => {
@@ -698,6 +735,15 @@ export default function Documents() {
           Google Drive and logged in the Sheet automatically.
         </div>
       </div>
+
+      {notice && (
+        <div
+          className="fade-in"
+          style={{ fontSize: 13, color: "var(--success)", background: "var(--success-soft)", borderRadius: "var(--radius-md)", padding: "10px 14px", marginBottom: 20 }}
+        >
+          {notice}
+        </div>
+      )}
 
       {error && (
         <div

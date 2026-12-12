@@ -51,6 +51,9 @@ export default function App() {
 
 function HrApp() {
   const [step, setStep] = useState("home"); // "home" | "setup" | "results" | "calls" | "dashboard" | "documents" | "ai-assistant" | "appraisals"
+  // A document picked on the Dashboard's "Generated documents" list, waiting for the Documents
+  // tab to open it in its form.
+  const [documentToOpen, setDocumentToOpen] = useState(null);
   const [logoOk, setLogoOk] = useState(true);
   const [jd, setJd] = useState("");
   const [candidates, setCandidates] = useState([]);
@@ -166,8 +169,15 @@ function HrApp() {
         <Results candidates={candidates} refreshCandidates={refreshCandidates} onCallsTriggered={() => setStep("calls")} />
       )}
       {step === "calls" && <Calls />}
-      {step === "dashboard" && <Dashboard />}
-      {step === "documents" && <Documents />}
+      {step === "dashboard" && (
+        <Dashboard
+          onOpenDocument={(doc) => {
+            setDocumentToOpen(doc);
+            setStep("documents");
+          }}
+        />
+      )}
+      {step === "documents" && <Documents openRequest={documentToOpen} onOpenHandled={() => setDocumentToOpen(null)} />}
       {step === "ai-assistant" && <AiAssistant />}
       {step === "appraisals" && <Appraisals />}
     </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { parseCsv, rowsToObjects } from "../csv.js";
+import DocumentHistory from "./DocumentHistory.jsx";
 import {
   IconCheckCircle,
   IconClock,
@@ -130,7 +131,7 @@ function summarizeByRole(rows) {
   return Array.from(byRole.values()).sort((a, b) => b.total - a.total);
 }
 
-export default function Dashboard() {
+export default function Dashboard({ onOpenDocument }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState("");
   const [notConfigured, setNotConfigured] = useState(false);
@@ -159,7 +160,8 @@ export default function Dashboard() {
 
   if (notConfigured) {
     return (
-      <div style={{ maxWidth: 780, margin: "0 auto", padding: "32px 24px 80px" }}>
+      <div style={{ maxWidth: 1000, margin: "0 auto", padding: "32px 24px 80px" }}>
+        <DocumentHistory onOpen={onOpenDocument} />
         <div
           className="fade-in"
           style={{
@@ -255,6 +257,8 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      <DocumentHistory onOpen={onOpenDocument} />
 
       {error && (
         <div className="fade-in" style={{ fontSize: 13, color: "var(--rust)", background: "var(--rust-soft)", borderRadius: "var(--radius-md)", padding: "10px 14px", marginBottom: 20 }}>

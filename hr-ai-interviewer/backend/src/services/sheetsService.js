@@ -97,6 +97,27 @@ export async function saveGeneratedDocument(document) {
   return { docxUrl: result.docxUrl, pdfUrl: result.pdfUrl };
 }
 
+// Every generated document the Sheet's "Generated Documents" tab has a row for (see
+// listGeneratedDocuments in Code.gs). Returns null - not an error - when Sheets isn't configured
+// or the deployed Apps Script is older than this action, so the caller can fall back to the
+// documents this server instance still holds in memory.
+export async function listGeneratedDocuments() {
+  if (!config.appsScript.webAppUrl) return null;
+  const url = `${config.appsScript.webAppUrl}?action=listGeneratedDocuments&secret=${encodeURIComponent(config.appsScript.secret)}`;
+  const response = await fetch(url, { redirect: "follow" });
+  const text = await response.text();
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    throw new Error(`Apps Script returned a non-JSON response when listing documents: ${text.slice(0, 200)}`);
+  }
+  if (!result.ok) throw new Error(`Apps Script listGeneratedDocuments failed: ${result.error || "unknown error"}`);
+  // An Apps Script deployment from before this action answers doGet with its generic "endpoint is
+  // live" message and no documents field.
+  return Array.isArray(result.documents) ? result.documents : null;
+}
+
 // Asks the Apps Script (see convertDocxToPdf in Code.gs) to turn a filled .docx into a PDF via
 // Drive's own DOCX importer — the same real, Word-layout-aware renderer behind "open in Google
 // Docs" — instead of docxToPdf.js's own mammoth+Puppeteer pipeline, which only preserves semantic

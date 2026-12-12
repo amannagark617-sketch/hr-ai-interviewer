@@ -8,24 +8,62 @@ import { listAppraisalRows, saveAppraisalRow } from "../services/appraisalSheets
 // the Google Sheet is the real storage (same Apps Script the callbacks and generated documents
 // already use — no new infrastructure, and HR can read, sort and export the result without
 // opening this app at all), and the map below is only a cache in front of it.
-const cache = new Map(); // id -> appraisal
-let loadedAll = false;
-let loadingPromise = null;
+//
+// Cloud Run can run more than one instance and restarts them freely, so this cache can be stale:
+// an employee submits on instance A while HR's list, or the reporting head's link, is served by
+// instance B. Anything that decides something (HR's list, opening a link, submitting, reopening,
+// deleting) therefore re-reads the Sheet first; only the autosave path trusts the cache.
+let cache = new Map(); // id -> appraisal
+let lastRefreshAt = 0;
+let refreshPromise = null;
+const lastPersistedAt = new Map(); // id -> ms, for draft write throttling
 
-// Lazy, once-per-process: the first request after a restart pulls every appraisal back out of the
-// Sheet. Concurrent callers share one in-flight fetch rather than each firing their own.
-async function ensureLoaded() {
-  if (loadedAll) return;
-  if (!loadingPromise) {
-    loadingPromise = (async () => {
+// Drafts are written to the Sheet at most this often per appraisal (and always when the page is
+// being closed - see the route's ?flush=1). Often enough that a reload or a different instance
+// finds the draft; rare enough that typing doesn't queue a Sheet write every second and a half.
+const DRAFT_PERSIST_MS = 15000;
+
+// Re-reads every appraisal from the Sheet. A local draft newer than what the Sheet holds (typed
+// since the last throttled write) is kept rather than thrown away.
+async function refresh() {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
       const rows = await listAppraisalRows();
-      for (const row of rows) cache.set(row.id, row);
-      loadedAll = true;
+      const next = new Map();
+      for (const row of rows) {
+        const local = cache.get(row.id);
+        const keepLocal = local?.pendingDraft && (local.updatedAt || "") > (row.updatedAt || "") && local.status === row.status;
+        next.set(row.id, keepLocal ? local : row);
+      }
+      cache = next;
+      lastRefreshAt = Date.now();
     })().finally(() => {
-      loadingPromise = null;
+      refreshPromise = null;
     });
   }
-  await loadingPromise;
+  await refreshPromise;
+}
+
+async function ensureLoaded({ maxAgeMs = Infinity } = {}) {
+  if (!lastRefreshAt || Date.now() - lastRefreshAt > maxAgeMs) await refresh();
+}
+
+// What gets written: the appraisal minus anything that only means something in this process.
+function forStorage(appraisal) {
+  const { pendingDraft, ...stored } = appraisal;
+  return stored;
+}
+
+async function persist(appraisal, options) {
+  try {
+    await saveAppraisalRow(forStorage(appraisal), options);
+    lastPersistedAt.set(appraisal.id, Date.now());
+  } catch (err) {
+    // The Sheet has moved on (submitted from another tab or instance): pick up its version so
+    // the caller's next look is right, then let the caller decide what to tell the person.
+    if (err.code === "stale") await refresh().catch(() => {});
+    throw err;
+  }
 }
 
 function roundTo2(n) {
@@ -54,9 +92,12 @@ export function overallTotal(appraisal, which) {
   return roundTo2(totals.reduce((a, b) => a + b, 0) / totals.length);
 }
 
+const STATUS_BACK = { submitted: "pending", reviewed: "submitted" };
+
 export const appraisalStore = {
+  // HR's view: always re-read. Concurrent calls share one fetch (see refresh).
   async list(cycle) {
-    await ensureLoaded();
+    await ensureLoaded({ maxAgeMs: 0 });
     const all = Array.from(cache.values());
     return (cycle ? all.filter((a) => a.cycle === cycle) : all).sort((a, b) =>
       (a.employeeName || "").localeCompare(b.employeeName || "")
@@ -64,29 +105,59 @@ export const appraisalStore = {
   },
 
   async listCycles() {
-    await ensureLoaded();
+    await ensureLoaded({ maxAgeMs: 0 });
     return Array.from(new Set(Array.from(cache.values()).map((a) => a.cycle).filter(Boolean))).sort().reverse();
   },
 
-  async getById(id) {
-    await ensureLoaded();
+  async getById(id, { fresh = false } = {}) {
+    await ensureLoaded(fresh ? { maxAgeMs: 0 } : {});
     return cache.get(id) || null;
   },
 
   // Both links into an appraisal resolve here. They are separate random tokens rather than one
   // shared link with a "&role=manager" flag, so forwarding an employee their own link can never
   // hand them the rating screen their reporting head is supposed to fill.
-  async getByToken(token) {
-    await ensureLoaded();
-    for (const a of cache.values()) {
-      if (a.token === token) return { appraisal: a, as: "employee" };
-      if (a.reviewToken === token) return { appraisal: a, as: "manager" };
+  // fresh: re-read the Sheet first (opening a link, submitting). Without it the cache is used,
+  // falling back to one re-read if the token is not in it (created on another instance).
+  async getByToken(token, { fresh = false } = {}) {
+    const find = () => {
+      for (const a of cache.values()) {
+        if (a.token === token) return { appraisal: a, as: "employee" };
+        if (a.reviewToken === token) return { appraisal: a, as: "manager" };
+      }
+      return null;
+    };
+    await ensureLoaded(fresh ? { maxAgeMs: 0 } : {});
+    let found = find();
+    if (!found && !fresh) {
+      await refresh();
+      found = find();
     }
-    return null;
+    return found;
+  },
+
+  // Re-read the Sheet now. Bulk add calls this once per paste, then checks every row against the
+  // cache, rather than re-reading once per person.
+  async sync() {
+    await ensureLoaded({ maxAgeMs: 0 });
+  },
+
+  // The same person already in this review period: same employee code when both have one,
+  // otherwise the same name in the same department. Uses the cache - call sync() first.
+  async findDuplicate(cycle, employee) {
+    await ensureLoaded();
+    const norm = (v) => String(v || "").trim().toLowerCase();
+    return (
+      Array.from(cache.values()).find((a) => {
+        if (norm(a.cycle) !== norm(cycle)) return false;
+        if (norm(a.employeeCode) && norm(employee.employeeCode)) return norm(a.employeeCode) === norm(employee.employeeCode);
+        return norm(a.employeeName) === norm(employee.employeeName) && norm(a.department) === norm(employee.department);
+      }) || null
+    );
   },
 
   async create({ cycle, employeeName, employeeCode, designation, department, reportingHead, email, isManager }) {
-    await ensureLoaded();
+    const now = new Date().toISOString();
     const appraisal = {
       id: nanoid(12),
       token: nanoid(24),
@@ -103,46 +174,83 @@ export const appraisalStore = {
       sections: blankSections({ isManager: !!isManager }),
       extraInitiatives: "",
       managerOverallRemarks: "",
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
       submittedAt: null,
       reviewedAt: null,
     };
+    // Sheet first: if that write fails, nothing is left in memory pretending it exists.
+    await persist(appraisal);
     cache.set(appraisal.id, appraisal);
-    await saveAppraisalRow(appraisal);
     return appraisal;
   },
 
-  async update(id, patch) {
-    await ensureLoaded();
+  // A durable change (submit, review, reopen). Written to the Sheet before the cache, so a failed
+  // write is reported to the person instead of showing "Submitted" for something that was not.
+  async update(id, patch, options = {}) {
     const existing = cache.get(id);
     if (!existing) return null;
-    const updated = { ...existing, ...patch };
+    const updated = { ...forStorage(existing), ...patch, updatedAt: new Date().toISOString() };
+    await persist(updated, options);
     cache.set(id, updated);
-    await saveAppraisalRow(updated);
     return updated;
   },
 
-  // Local-only write, for a draft save: keeps the Sheet from being rewritten on every keystroke.
-  // The Sheet is written on submit and on review, which are the states that must survive a
-  // restart; a lost draft costs someone a few minutes of retyping, a lost submission costs the
-  // appraisal.
-  async updateLocal(id, patch) {
-    await ensureLoaded();
+  // An autosave. Kept in memory at once; written to the Sheet when the last write is older than
+  // DRAFT_PERSIST_MS or when `flush` is set. A failed draft write is not an error (the next one
+  // will carry the same content) - except "stale", which means the form is no longer editable.
+  async saveDraft(id, patch, { flush = false } = {}) {
     const existing = cache.get(id);
     if (!existing) return null;
-    const updated = { ...existing, ...patch };
+    const updated = { ...existing, ...patch, updatedAt: new Date().toISOString(), pendingDraft: true };
     cache.set(id, updated);
-    return updated;
+    const due = flush || Date.now() - (lastPersistedAt.get(id) || 0) > DRAFT_PERSIST_MS;
+    if (!due) return { appraisal: updated, persisted: false };
+    try {
+      await persist(updated, { skipDetails: true });
+      const clean = forStorage(updated);
+      if (cache.get(id) === updated) cache.set(id, clean);
+      return { appraisal: clean, persisted: true };
+    } catch (err) {
+      if (err.code === "stale") throw err;
+      console.warn(`[appraisals] Draft for ${id} not written to the Sheet yet: ${err.message}`);
+      return { appraisal: updated, persisted: false };
+    }
+  },
+
+  // HR sends an appraisal back one step: a submitted one to the employee, a reviewed one to the
+  // reporting head. Everything filled in is kept; only the status (and its timestamp) moves.
+  async reopen(id) {
+    await ensureLoaded({ maxAgeMs: 0 });
+    const existing = cache.get(id);
+    if (!existing) return null;
+    const back = STATUS_BACK[existing.status];
+    if (!back) return { notReopenable: true, appraisal: existing };
+    const patch = back === "pending" ? { status: back, submittedAt: null } : { status: back, reviewedAt: null };
+    return { appraisal: await this.update(id, patch, { allowStatusRegression: true }) };
   },
 
   async remove(id) {
-    await ensureLoaded();
+    await ensureLoaded({ maxAgeMs: 0 });
     const existing = cache.get(id);
     if (!existing) return null;
+    await persist({ ...forStorage(existing), deleted: true });
     cache.delete(id);
-    await saveAppraisalRow({ ...existing, deleted: true });
+    lastPersistedAt.delete(id);
     return existing;
   },
+};
+
+// How much text each box takes. Sized so even a long appraisal fits the Sheet's data cells (see
+// Code.gs) - and so nobody pastes a whole document into a remarks box.
+export const APPRAISAL_LIMITS = {
+  maxKras: 15,
+  kraTitle: 150,
+  whatIDid: 2000,
+  kraRemarks: 1000,
+  pointRemarks: 2000,
+  extraInitiatives: 3000,
+  managerOverallRemarks: 3000,
 };
 
 // Validation shared by the employee form and the manager review, so a hand-crafted API request
@@ -154,8 +262,14 @@ export function validateSections({ appraisal, sections, which }) {
   const kra = sections.kra || [];
   if (which === "self") {
     if (!kra.length) errors.push("Add at least one KRA.");
-    const named = kra.filter((r) => (r.title || "").trim());
-    if (named.length !== kra.length) errors.push("Every KRA needs a title.");
+    if (kra.length > APPRAISAL_LIMITS.maxKras) errors.push(`Add at most ${APPRAISAL_LIMITS.maxKras} KRAs.`);
+    kra.forEach((r, i) => {
+      const name = (r.title || "").trim() ? `KRA "${r.title.trim()}"` : `KRA ${i + 1}`;
+      if (!(r.title || "").trim()) errors.push(`KRA ${i + 1} needs a title.`);
+      // The whole point of the form: the old Excel came back with scores and nothing to back them.
+      if (!(r.whatIDid || "").trim()) errors.push(`Write what you did against ${name}.`);
+      if (!(Number(r.weightage) > 0)) errors.push(`${name} needs a weightage above 0.`);
+    });
     const weightTotal = kra.reduce((sum, r) => sum + (Number(r.weightage) || 0), 0);
     if (kra.length && Math.abs(weightTotal - KRA_SECTION.totalWeightage) > 0.01) {
       errors.push(`KRA weightages must total ${KRA_SECTION.totalWeightage} — they currently total ${roundTo2(weightTotal)}.`);

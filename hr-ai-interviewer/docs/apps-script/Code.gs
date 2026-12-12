@@ -79,7 +79,18 @@ const APPRAISAL_HEADERS = [
   "Submitted at",
   "Reviewed at",
   "Data (do not edit)",
+  // A Sheets cell holds at most 50,000 characters, and one appraisal with long answers can run
+  // past that. The JSON is split across these cells and joined again on read.
+  "Data cont. 1 (do not edit)",
+  "Data cont. 2 (do not edit)",
+  "Data cont. 3 (do not edit)",
 ];
+const APPRAISAL_DATA_COLUMN = 18; // 1-based column of "Data (do not edit)"
+const APPRAISAL_DATA_CHUNKS = 4;
+const APPRAISAL_DATA_CHUNK_SIZE = 45000;
+// Status only ever moves forward on its own. A save that would move it back (a stale draft from a
+// second open tab, written after the person already submitted) is refused, unless HR reopened it.
+const APPRAISAL_STATUS_RANK = { pending: 0, submitted: 1, reviewed: 2 };
 const APPRAISAL_DETAILS_TAB = "Appraisal Details";
 const APPRAISAL_DETAIL_HEADERS = [
   "Appraisal ID",
@@ -142,7 +153,7 @@ function doPost(e) {
     if (action === "clearCallback") return clearCallback(body.callbackId);
     if (action === "saveGeneratedDocument") return saveGeneratedDocument(body.document || {});
     if (action === "convertDocxToPdf") return handleConvertDocxToPdf(body);
-    if (action === "saveAppraisal") return saveAppraisal(body.appraisal || {});
+    if (action === "saveAppraisal") return saveAppraisal(body.appraisal || {}, body.options || {});
     if (action === "logCall") return logCall(body.row || {});
     // A *recognized-but-unhandled* action used to silently fall through to logCall(body.row || {})
     // here, which — since body.row is undefined for every action added after logCall — appended a
@@ -469,7 +480,12 @@ function doGet(e) {
 }
 
 function getAppraisalsSheet() {
-  return sheetWithHeaders_(APPRAISALS_TAB, APPRAISAL_HEADERS);
+  const sheet = sheetWithHeaders_(APPRAISALS_TAB, APPRAISAL_HEADERS);
+  // A tab created by an older version of this script has fewer header cells; bring it up to date.
+  if (sheet.getLastColumn() < APPRAISAL_HEADERS.length) {
+    sheet.getRange(1, 1, 1, APPRAISAL_HEADERS.length).setValues([APPRAISAL_HEADERS]);
+  }
+  return sheet;
 }
 
 function getAppraisalDetailsSheet() {
@@ -505,11 +521,36 @@ function findRowById_(sheet, id) {
 
 // Upsert by ID, so the same appraisal being saved on create, on submit and again on review
 // updates one row rather than appending three.
-function saveAppraisal(a) {
+function saveAppraisal(a, options) {
   if (!a.id) return jsonResponse({ ok: false, error: "appraisal.id is required" });
 
+  // One save at a time. Without this, a save that finds "row 12" while a delete removes row 5
+  // writes into what is now somebody else's row.
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+  } catch (err) {
+    return jsonResponse({ ok: false, error: "The Sheet is busy, please try again." });
+  }
+  try {
+    return saveAppraisalLocked_(a, options || {});
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function saveAppraisalLocked_(a, options) {
   const sheet = getAppraisalsSheet();
   const existingRow = findRowById_(sheet, a.id);
+
+  if (existingRow && !a.deleted && !options.allowStatusRegression) {
+    const current = sheet.getRange(existingRow, 10).getValue(); // "Status"
+    const from = APPRAISAL_STATUS_RANK[current];
+    const to = APPRAISAL_STATUS_RANK[a.status];
+    if (from !== undefined && to !== undefined && to < from) {
+      return jsonResponse({ ok: false, code: "stale", error: "This appraisal was already " + current + "." });
+    }
+  }
 
   if (a.deleted) {
     if (existingRow) sheet.deleteRow(existingRow);
@@ -535,8 +576,14 @@ function saveAppraisal(a) {
     a.createdAt || "",
     a.submittedAt || "",
     a.reviewedAt || "",
-    JSON.stringify(a),
   ];
+  const json = JSON.stringify(a);
+  if (json.length > APPRAISAL_DATA_CHUNK_SIZE * APPRAISAL_DATA_CHUNKS) {
+    return jsonResponse({ ok: false, code: "too_large", error: "This appraisal is too long to save." });
+  }
+  for (let i = 0; i < APPRAISAL_DATA_CHUNKS; i++) {
+    values.push(json.slice(i * APPRAISAL_DATA_CHUNK_SIZE, (i + 1) * APPRAISAL_DATA_CHUNK_SIZE));
+  }
 
   if (existingRow) {
     sheet.getRange(existingRow, 1, 1, values.length).setValues([values]);
@@ -544,7 +591,9 @@ function saveAppraisal(a) {
     sheet.appendRow(values);
   }
 
-  writeAppraisalDetails_(a);
+  // Draft saves skip the per-line detail tab: it is rewritten row by row, which is slow, and it
+  // only needs to be right once something is submitted or reviewed.
+  if (!options.skipDetails) writeAppraisalDetails_(a);
   return jsonResponse({ ok: true });
 }
 
@@ -624,11 +673,11 @@ function listAppraisals() {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return jsonResponse({ ok: true, appraisals: [] });
 
-  const dataColumn = APPRAISAL_HEADERS.length;
-  const values = sheet.getRange(2, dataColumn, lastRow - 1, 1).getValues();
+  const width = Math.min(APPRAISAL_DATA_CHUNKS, sheet.getLastColumn() - APPRAISAL_DATA_COLUMN + 1);
+  const values = sheet.getRange(2, APPRAISAL_DATA_COLUMN, lastRow - 1, width).getValues();
   const appraisals = [];
   values.forEach(function (row) {
-    const raw = row[0];
+    const raw = row.join("");
     if (!raw) return;
     try {
       appraisals.push(JSON.parse(raw));

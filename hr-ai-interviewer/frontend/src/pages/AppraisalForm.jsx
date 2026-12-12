@@ -55,7 +55,7 @@ function ReadOnlyField({ labelText, value }) {
   );
 }
 
-function AutoTextarea({ value, onChange, placeholder, disabled, minRows = 2 }) {
+function AutoTextarea({ value, onChange, placeholder, disabled, minRows = 2, maxLength }) {
   const ref = useRef(null);
   useEffect(() => {
     const el = ref.current;
@@ -71,6 +71,7 @@ function AutoTextarea({ value, onChange, placeholder, disabled, minRows = 2 }) {
       placeholder={placeholder}
       disabled={disabled}
       rows={minRows}
+      maxLength={maxLength}
       style={{ ...input, resize: "none", lineHeight: 1.55, overflow: "hidden" }}
     />
   );
@@ -112,6 +113,7 @@ export default function AppraisalForm({ token }) {
   const [savedAt, setSavedAt] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [submitProblems, setSubmitProblems] = useState([]);
 
   const isManagerReview = data?.as === "manager";
   const locked =
@@ -145,9 +147,11 @@ export default function AppraisalForm({ token }) {
       try {
         const res = await api.saveAppraisalDraft(token, { sections, extraInitiatives, managerOverallRemarks });
         setSavedAt(res.savedAt);
-      } catch {
-        // A failed draft save is not worth interrupting someone mid-sentence over — Submit does
-        // its own save and surfaces any real problem there.
+      } catch (e) {
+        // A failed draft save is not worth interrupting someone mid-sentence over - Submit does
+        // its own save and surfaces any real problem there. The exception is 409: the appraisal
+        // was submitted (another tab, another device), so typing here is going nowhere.
+        if (e.status === 409) setSubmitError(e.message);
       } finally {
         setSaving(false);
       }
@@ -158,6 +162,26 @@ export default function AppraisalForm({ token }) {
   const touch = useCallback(() => {
     dirtyRef.current = true;
   }, []);
+
+  // Closing the tab inside the autosave's 1.5 s wait would otherwise lose the last few words, and
+  // the server only writes drafts to the Sheet every 15 s. On the way out, send everything once
+  // more and ask for it to be written now.
+  const latestRef = useRef({});
+  latestRef.current = { sections, extraInitiatives, managerOverallRemarks, locked, data };
+  useEffect(() => {
+    const flush = () => {
+      const { sections: sec, extraInitiatives: extra, managerOverallRemarks: mor, locked: lk, data: d } = latestRef.current;
+      if (!d || lk || !dirtyRef.current) return;
+      api.flushAppraisalDraft(token, { sections: sec, extraInitiatives: extra, managerOverallRemarks: mor });
+    };
+    const onHide = () => document.visibilityState === "hidden" && flush();
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [token]);
 
   const kra = sections.kra || [];
   const scoreKey = isManagerReview ? "managerScore" : "selfScore";
@@ -173,7 +197,31 @@ export default function AppraisalForm({ token }) {
     setSections((s) => ({ ...s, kra: rows }));
   };
 
+  const limits = data?.limits || {};
+
+  // Is every weightage still the automatic even split? Then adding or removing a KRA re-splits
+  // the 100 for them. Once someone has set their own weightages they are never overwritten: a new
+  // KRA gets whatever is left of the 100 (or 0), and removing one leaves the rest alone.
+  const isEvenSplit = (rows) => {
+    if (!rows.length) return true;
+    const even = Math.floor(100 / rows.length);
+    const remainder = 100 - even * rows.length;
+    return rows.every((r, i) => Number(r.weightage) === even + (i === 0 ? remainder : 0));
+  };
+  const evenSplit = (rows) => {
+    const even = Math.floor(100 / rows.length);
+    const remainder = 100 - even * rows.length;
+    return rows.map((r, i) => clampScores({ ...r, weightage: even + (i === 0 ? remainder : 0) }));
+  };
+  // A score can never be above its KRA's weightage - lowering the weightage lowers the score with it.
+  const clampScores = (r) => {
+    const max = Number(r.weightage) || 0;
+    const clamp = (v) => (typeof v === "number" ? Math.min(v, max) : v);
+    return { ...r, selfScore: clamp(r.selfScore), managerScore: clamp(r.managerScore) };
+  };
+
   const addKra = () => {
+    const wasEven = isEvenSplit(kra);
     const rows = [
       ...kra,
       {
@@ -187,22 +235,23 @@ export default function AppraisalForm({ token }) {
         managerRemarks: "",
       },
     ];
-    // Split the 100 evenly over however many KRAs there now are, so the common case needs no
-    // arithmetic from the employee at all; they can still override any row.
-    const even = Math.floor(100 / rows.length);
-    const remainder = 100 - even * rows.length;
-    setKra(rows.map((r, i) => ({ ...r, weightage: even + (i === 0 ? remainder : 0) })));
+    if (wasEven) return setKra(evenSplit(rows));
+    const left = Math.max(0, 100 - kraWeightTotal);
+    setKra(rows.map((r, i) => (i === rows.length - 1 ? { ...r, weightage: left } : r)));
   };
 
   const removeKra = (rowId) => {
+    const row = kra.find((r) => r.rowId === rowId);
+    const hasContent = row && ((row.title || "").trim() || (row.whatIDid || "").trim());
+    if (hasContent && !window.confirm(`Remove the KRA "${row.title || "untitled"}" and what you wrote for it?`)) return;
+    const wasEven = isEvenSplit(kra);
     const rows = kra.filter((r) => r.rowId !== rowId);
     if (!rows.length) return setKra(rows);
-    const even = Math.floor(100 / rows.length);
-    const remainder = 100 - even * rows.length;
-    setKra(rows.map((r, i) => ({ ...r, weightage: even + (i === 0 ? remainder : 0) })));
+    setKra(wasEven ? evenSplit(rows) : rows);
   };
 
-  const updateKra = (rowId, patch) => setKra(kra.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
+  const updateKra = (rowId, patch) =>
+    setKra(kra.map((r) => (r.rowId === rowId ? ("weightage" in patch ? clampScores({ ...r, ...patch }) : { ...r, ...patch }) : r)));
 
   const updatePoint = (formId, pointId, patch) => {
     touch();
@@ -220,13 +269,20 @@ export default function AppraisalForm({ token }) {
 
   const submit = async () => {
     setSubmitError("");
+    setSubmitProblems([]);
+    const question = isManagerReview
+      ? "Submit your review? HR will see it straight away, and you won't be able to change it."
+      : "Submit your appraisal? You won't be able to change it after this - only HR can send it back to you.";
+    if (!window.confirm(question)) return;
     setSubmitting(true);
     try {
       const updated = await api.submitAppraisal(token, { sections, extraInitiatives, managerOverallRemarks });
+      dirtyRef.current = false;
       setData(updated);
       setSections(updated.sections || {});
     } catch (e) {
       setSubmitError(e.message);
+      setSubmitProblems(e.details || []);
     } finally {
       setSubmitting(false);
     }
@@ -337,6 +393,7 @@ export default function AppraisalForm({ token }) {
                   value={row.title || ""}
                   disabled={isManagerReview || locked}
                   placeholder="e.g. Recruitment & onboarding"
+                  maxLength={limits.kraTitle}
                   onChange={(e) => updateKra(row.rowId, { title: e.target.value })}
                   style={input}
                 />
@@ -374,11 +431,14 @@ export default function AppraisalForm({ token }) {
             </div>
 
             <div style={{ marginLeft: 34, marginBottom: 10 }}>
-              <span style={label}>What you did against this KRA</span>
+              <span style={label}>
+                What you did against this KRA{!isManagerReview && <span style={{ color: "var(--rust)", marginLeft: 3 }}>*</span>}
+              </span>
               <AutoTextarea
                 value={row.whatIDid}
                 disabled={isManagerReview || locked}
                 placeholder="The actual work, with numbers where you have them."
+                maxLength={limits.whatIDid}
                 onChange={(e) => updateKra(row.rowId, { whatIDid: e.target.value })}
               />
             </div>
@@ -390,6 +450,7 @@ export default function AppraisalForm({ token }) {
                   value={row[remarksKey]}
                   disabled={locked}
                   minRows={1}
+                  maxLength={limits.kraRemarks}
                   onChange={(e) => updateKra(row.rowId, { [remarksKey]: e.target.value })}
                 />
               </div>
@@ -417,6 +478,8 @@ export default function AppraisalForm({ token }) {
           <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
             <button
               onClick={addKra}
+              disabled={limits.maxKras && kra.length >= limits.maxKras}
+              title={limits.maxKras && kra.length >= limits.maxKras ? `At most ${limits.maxKras} KRAs` : undefined}
               style={{
                 background: "var(--accent)",
                 color: "#fff",
@@ -493,6 +556,7 @@ export default function AppraisalForm({ token }) {
                       value={row[remarksKey]}
                       disabled={locked}
                       placeholder={isManagerReview ? "" : "What you did, in a line or two."}
+                      maxLength={limits.pointRemarks}
                       onChange={(e) => updatePoint(form.id, point.id, { [remarksKey]: e.target.value })}
                     />
                   </div>
@@ -529,6 +593,7 @@ export default function AppraisalForm({ token }) {
             value={extraInitiatives}
             disabled={locked}
             minRows={3}
+            maxLength={limits.extraInitiatives}
             onChange={(e) => {
               touch();
               setExtraInitiatives(e.target.value);
@@ -545,6 +610,7 @@ export default function AppraisalForm({ token }) {
             disabled={locked}
             minRows={3}
             placeholder="Overall view of this person's year."
+            maxLength={limits.managerOverallRemarks}
             onChange={(e) => {
               touch();
               setManagerOverallRemarks(e.target.value);
@@ -588,10 +654,20 @@ export default function AppraisalForm({ token }) {
             {saving ? "Saving…" : savedAt ? "Draft saved" : "Your answers save as you type"}
           </span>
           {submitError && (
-            <span style={{ fontSize: 13, color: "var(--rust)", flexBasis: "100%" }}>{submitError}</span>
+            <div style={{ fontSize: 13, color: "var(--rust)", flexBasis: "100%" }}>
+              {submitError}
+              {submitProblems.length > 1 && (
+                <ul style={{ margin: "6px 0 0", paddingLeft: 18, lineHeight: 1.6 }}>
+                  {submitProblems.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
           <span style={{ fontSize: 12.5, color: "var(--faint)", flexBasis: "100%" }}>
-            Once you submit, this can't be edited — check your scores first.
+            Once you submit, this can't be edited - check your scores first. If something needs changing
+            afterwards, HR can send it back to you.
           </span>
         </div>
       )}

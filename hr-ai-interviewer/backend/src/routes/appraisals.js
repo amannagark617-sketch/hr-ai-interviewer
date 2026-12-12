@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { appraisalStore, overallTotal, sectionTotal, validateSections } from "../data/appraisalStore.js";
+import { appraisalStore, overallTotal, sectionTotal, validateSections, APPRAISAL_LIMITS as L } from "../data/appraisalStore.js";
 import { formsFor, KRA_SECTION } from "../data/appraisalForms.js";
 import { appraisalsConfigured } from "../services/appraisalSheets.js";
 
@@ -32,6 +32,7 @@ function employeeView(appraisal, as) {
     status: appraisal.status,
     forms: formsFor({ isManager: appraisal.isManager }),
     kraTotalWeightage: KRA_SECTION.totalWeightage,
+    limits: L,
     sections: Object.fromEntries(Object.entries(appraisal.sections).map(([k, v]) => [k, strip(v)])),
     extraInitiatives: appraisal.extraInitiatives,
     managerOverallRemarks: showManager ? appraisal.managerOverallRemarks : "",
@@ -92,11 +93,11 @@ function mergeSections({ appraisal, incoming, which }) {
       const previous = (appraisal.sections.kra || []).find((p) => p.rowId === r.rowId);
       return {
         rowId: r.rowId || `kra-${Math.random().toString(36).slice(2, 10)}`,
-        title: String(r.title || "").slice(0, 300),
-        whatIDid: String(r.whatIDid || "").slice(0, 4000),
+        title: String(r.title || "").slice(0, L.kraTitle),
+        whatIDid: String(r.whatIDid || "").slice(0, L.whatIDid),
         weightage: normalizeScore(r.weightage) ?? 0,
         selfScore: normalizeScore(r.selfScore),
-        selfRemarks: String(r.selfRemarks || "").slice(0, 2000),
+        selfRemarks: String(r.selfRemarks || "").slice(0, L.kraRemarks),
         managerScore: previous?.managerScore ?? null,
         managerRemarks: previous?.managerRemarks ?? "",
       };
@@ -107,7 +108,7 @@ function mergeSections({ appraisal, incoming, which }) {
       return {
         ...row,
         managerScore: sent ? normalizeScore(sent.managerScore) : row.managerScore,
-        managerRemarks: sent ? String(sent.managerRemarks || "").slice(0, 2000) : row.managerRemarks,
+        managerRemarks: sent ? String(sent.managerRemarks || "").slice(0, L.kraRemarks) : row.managerRemarks,
       };
     });
   }
@@ -123,16 +124,35 @@ function mergeSections({ appraisal, incoming, which }) {
         weightage: point.weightage,
         selfScore: which === "self" ? normalizeScore(sent.selfScore) : existing.selfScore ?? null,
         selfRemarks:
-          which === "self" ? String(sent.selfRemarks || "").slice(0, 4000) : existing.selfRemarks ?? "",
+          which === "self" ? String(sent.selfRemarks || "").slice(0, L.pointRemarks) : existing.selfRemarks ?? "",
         managerScore: which === "manager" ? normalizeScore(sent.managerScore) : existing.managerScore ?? null,
         managerRemarks:
-          which === "manager" ? String(sent.managerRemarks || "").slice(0, 4000) : existing.managerRemarks ?? "",
+          which === "manager" ? String(sent.managerRemarks || "").slice(0, L.pointRemarks) : existing.managerRemarks ?? "",
       };
     });
   }
 
   return merged;
 }
+
+// The Sheet refused a write. "stale": it already holds a later status (submitted from another tab
+// or device); "too_large": the answers don't fit. Anything else is a real failure.
+function sheetErrorResponse(res, err, as) {
+  if (err.code === "stale") {
+    return res.status(409).json({
+      error:
+        as === "manager"
+          ? "This review was already submitted (perhaps from another tab). Reload the page to see it."
+          : "This appraisal was already submitted (perhaps from another tab). Reload the page to see it.",
+    });
+  }
+  if (err.code === "too_large") {
+    return res.status(400).json({ error: "Your answers are too long to save. Please shorten the longest ones." });
+  }
+  return null;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // ---------------------------------------------------------------- HR endpoints
 
@@ -170,9 +190,27 @@ appraisalsRouter.post("/", async (req, res) => {
     return res.status(400).json({ error: `Row ${missingName + 1} has no employee name.` });
   }
 
+  const badEmail = employees.findIndex((e) => String(e?.email || "").trim() && !EMAIL_PATTERN.test(String(e.email).trim()));
+  if (badEmail !== -1) {
+    return res.status(400).json({ error: `Row ${badEmail + 1} (${employees[badEmail].employeeName}) has an invalid email: ${employees[badEmail].email}` });
+  }
+
   try {
     const created = [];
+    // Pasting the same list twice must not give someone two forms (and two links) for one year.
+    // Duplicates - against people already in the period, or repeated inside this paste - are
+    // skipped and named back to HR rather than failing the whole batch.
+    const skipped = [];
+    const seenInBatch = new Set();
+    await appraisalStore.sync();
     for (const e of employees) {
+      const batchKey = String(e.employeeCode || "").trim().toLowerCase() ||
+        `${String(e.employeeName).trim().toLowerCase()}|${String(e.department || "").trim().toLowerCase()}`;
+      if (seenInBatch.has(batchKey) || (await appraisalStore.findDuplicate(String(cycle).trim(), e))) {
+        skipped.push(String(e.employeeName).trim());
+        continue;
+      }
+      seenInBatch.add(batchKey);
       created.push(
         await appraisalStore.create({
           cycle: String(cycle).trim(),
@@ -186,7 +224,7 @@ appraisalsRouter.post("/", async (req, res) => {
         })
       );
     }
-    res.status(201).json({ appraisals: created.map(hrView) });
+    res.status(201).json({ appraisals: created.map(hrView), skipped });
   } catch (err) {
     console.error("[appraisals] Failed to create:", err);
     res.status(500).json({ error: err.message });
@@ -204,11 +242,26 @@ appraisalsRouter.delete("/:id", async (req, res) => {
   }
 });
 
+// Sends an appraisal back one step, keeping everything filled in: submitted -> the employee can
+// edit again; reviewed -> the reporting head can change their scores. Without this, a mis-typed
+// score could only be fixed by deleting the appraisal and losing everything in it.
+appraisalsRouter.post("/:id/reopen", async (req, res) => {
+  try {
+    const result = await appraisalStore.reopen(req.params.id);
+    if (!result) return res.status(404).json({ error: "Appraisal not found." });
+    if (result.notReopenable) return res.status(409).json({ error: "This appraisal hasn't been submitted yet, so there is nothing to reopen." });
+    res.json({ appraisal: hrView(result.appraisal) });
+  } catch (err) {
+    console.error("[appraisals] Failed to reopen:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ------------------------------------------------------- Link-holder endpoints
 
 appraisalsRouter.get("/form/:token", async (req, res) => {
   try {
-    const found = await appraisalStore.getByToken(req.params.token);
+    const found = await appraisalStore.getByToken(req.params.token, { fresh: true });
     if (!found) return res.status(404).json({ error: "This appraisal link is not valid. Please ask HR for a new one." });
     res.json(employeeView(found.appraisal, found.as));
   } catch (err) {
@@ -217,13 +270,16 @@ appraisalsRouter.get("/form/:token", async (req, res) => {
   }
 });
 
-// Draft save — deliberately in-memory only (see appraisalStore.updateLocal). Called as the person
-// types, so it must not hammer the Sheet; a submit or a review is what gets written durably.
+// Draft save, called as the person types. Kept in memory at once and written to the Sheet at most
+// every 15 seconds (see appraisalStore.saveDraft), or right away with ?flush=1, which the form
+// sends when the tab is being closed - so a reload, a restart or another instance finds it.
 appraisalsRouter.put("/form/:token/draft", async (req, res) => {
+  let as;
   try {
     const found = await appraisalStore.getByToken(req.params.token);
     if (!found) return res.status(404).json({ error: "This appraisal link is not valid." });
-    const { appraisal, as } = found;
+    const { appraisal } = found;
+    as = found.as;
 
     if (as === "employee" && appraisal.status !== "pending") {
       return res.status(409).json({ error: "This appraisal has already been submitted and can no longer be edited." });
@@ -240,22 +296,25 @@ appraisalsRouter.put("/form/:token/draft", async (req, res) => {
     const which = as === "manager" ? "manager" : "self";
     const sections = mergeSections({ appraisal, incoming: req.body?.sections || {}, which });
     const patch = { sections };
-    if (which === "self") patch.extraInitiatives = String(req.body?.extraInitiatives || "").slice(0, 4000);
-    else patch.managerOverallRemarks = String(req.body?.managerOverallRemarks || "").slice(0, 4000);
+    if (which === "self") patch.extraInitiatives = String(req.body?.extraInitiatives || "").slice(0, L.extraInitiatives);
+    else patch.managerOverallRemarks = String(req.body?.managerOverallRemarks || "").slice(0, L.managerOverallRemarks);
 
-    const updated = await appraisalStore.updateLocal(appraisal.id, patch);
-    res.json({ savedAt: new Date().toISOString(), status: updated.status });
+    const saved = await appraisalStore.saveDraft(appraisal.id, patch, { flush: req.query.flush === "1" });
+    res.json({ savedAt: new Date().toISOString(), status: saved.appraisal.status, persisted: saved.persisted });
   } catch (err) {
+    if (sheetErrorResponse(res, err, as)) return;
     console.error("[appraisals] Failed to save draft:", err);
     res.status(500).json({ error: err.message });
   }
 });
 
 appraisalsRouter.post("/form/:token/submit", async (req, res) => {
+  let as;
   try {
-    const found = await appraisalStore.getByToken(req.params.token);
+    const found = await appraisalStore.getByToken(req.params.token, { fresh: true });
     if (!found) return res.status(404).json({ error: "This appraisal link is not valid." });
-    const { appraisal, as } = found;
+    const { appraisal } = found;
+    as = found.as;
     const which = as === "manager" ? "manager" : "self";
 
     if (which === "self" && appraisal.status !== "pending") {
@@ -273,15 +332,20 @@ appraisalsRouter.post("/form/:token/submit", async (req, res) => {
     const sections = mergeSections({ appraisal, incoming: req.body?.sections || {}, which });
     const candidate = { ...appraisal, sections };
     const errors = validateSections({ appraisal: candidate, sections, which });
-    if (errors.length) return res.status(400).json({ error: errors[0], errors });
+    if (errors.length) {
+      return res.status(400).json({
+        error: errors.length === 1 ? errors[0] : `${errors.length} things to fix before submitting.`,
+        errors,
+      });
+    }
 
     const patch = { sections };
     if (which === "self") {
-      patch.extraInitiatives = String(req.body?.extraInitiatives || "").slice(0, 4000);
+      patch.extraInitiatives = String(req.body?.extraInitiatives || "").slice(0, L.extraInitiatives);
       patch.status = "submitted";
       patch.submittedAt = new Date().toISOString();
     } else {
-      patch.managerOverallRemarks = String(req.body?.managerOverallRemarks || "").slice(0, 4000);
+      patch.managerOverallRemarks = String(req.body?.managerOverallRemarks || "").slice(0, L.managerOverallRemarks);
       patch.status = "reviewed";
       patch.reviewedAt = new Date().toISOString();
     }
@@ -289,6 +353,7 @@ appraisalsRouter.post("/form/:token/submit", async (req, res) => {
     const updated = await appraisalStore.update(appraisal.id, patch);
     res.json(employeeView(updated, as));
   } catch (err) {
+    if (sheetErrorResponse(res, err, as)) return;
     console.error("[appraisals] Failed to submit:", err);
     res.status(500).json({ error: err.message });
   }

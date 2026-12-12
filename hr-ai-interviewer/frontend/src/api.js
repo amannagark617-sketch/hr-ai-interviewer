@@ -11,7 +11,12 @@ async function request(path, options = {}) {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Request failed: ${res.status}`);
+    const err = new Error(body.error || `Request failed: ${res.status}`);
+    // Keep the server's full list of problems (e.g. every reason an appraisal can't be submitted
+    // yet), not just its one-line summary.
+    err.status = res.status;
+    err.details = Array.isArray(body.errors) ? body.errors : [];
+    throw err;
   }
   if (res.status === 204) return null;
   return res.json();
@@ -115,6 +120,16 @@ export const api = {
   getAppraisalForm: (token) => request(`/appraisals/form/${encodeURIComponent(token)}`),
   saveAppraisalDraft: (token, payload) =>
     request(`/appraisals/form/${encodeURIComponent(token)}/draft`, { method: "PUT", body: JSON.stringify(payload) }),
+  // Sent while the tab is closing: keepalive lets the request finish after the page is gone, and
+  // ?flush=1 tells the server to write this draft to the Sheet now rather than on its timer.
+  flushAppraisalDraft: (token, payload) =>
+    fetch(`${BASE}/appraisals/form/${encodeURIComponent(token)}/draft?flush=1`, {
+      method: "PUT",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {}),
+  reopenAppraisal: (id) => request(`/appraisals/${encodeURIComponent(id)}/reopen`, { method: "POST" }),
   submitAppraisal: (token, payload) =>
     request(`/appraisals/form/${encodeURIComponent(token)}/submit`, { method: "POST", body: JSON.stringify(payload) }),
 

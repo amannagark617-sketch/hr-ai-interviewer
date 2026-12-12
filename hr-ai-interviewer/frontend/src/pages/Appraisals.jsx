@@ -97,32 +97,73 @@ function CopyLinkButton({ link, children }) {
 }
 
 // A pasted block from a spreadsheet: one person per line, columns separated by tabs or commas.
-// This is the whole point of the bulk box — HR already keeps the employee list somewhere, and
+// This is the whole point of the bulk box - HR already keeps the employee list somewhere, and
 // retyping forty names into a form is the work this feature is supposed to delete.
+//
+// Columns are read from a header row when the paste has one (HR's own sheet, in whatever order
+// its columns are), and otherwise in this order:
+const DEFAULT_COLUMNS = ["employeeName", "employeeCode", "designation", "department", "reportingHead", "email", "isManager"];
+const HEADER_ALIASES = {
+  employeeName: /^(employee\s*)?name$|^employee$|^full\s*name$/i,
+  employeeCode: /code|emp\.?\s*id|employee\s*id|^id$/i,
+  designation: /designation|title|role|position/i,
+  department: /department|dept|function/i,
+  reportingHead: /reporting|manager\s*name|reports\s*to|^head$/i,
+  email: /e-?mail/i,
+  isManager: /is\s*manager|manager\?|team\s*lead|^manager$/i,
+};
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function splitLine(line) {
+  return line.split(/\t|,(?![^(]*\))/).map((p) => p.trim());
+}
+
 function parseBulk(text) {
   const rows = [];
   const errors = [];
-  text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .forEach((line, i) => {
-      const parts = line.split(/\t|,(?![^(]*\))/).map((p) => p.trim());
-      const [employeeName, designation, department, reportingHead, email, managerFlag] = parts;
-      if (!employeeName) {
-        errors.push(`Line ${i + 1} has no name.`);
-        return;
-      }
-      rows.push({
-        employeeName,
-        designation: designation || "",
-        department: department || "",
-        reportingHead: reportingHead || "",
-        email: email || "",
-        isManager: /^(y|yes|true|manager|1)$/i.test(managerFlag || ""),
-      });
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let columns = DEFAULT_COLUMNS;
+  let start = 0;
+  if (lines.length) {
+    const cells = splitLine(lines[0]);
+    const mapped = cells.map((c) => Object.keys(HEADER_ALIASES).find((k) => HEADER_ALIASES[k].test(c)) || null);
+    if (mapped.includes("employeeName")) {
+      columns = mapped;
+      start = 1;
+    }
+  }
+  lines.slice(start).forEach((line, i) => {
+    const lineNo = i + start + 1;
+    const cells = splitLine(line);
+    const row = {};
+    columns.forEach((key, c) => {
+      if (key && !(key in row)) row[key] = cells[c] || "";
     });
+    if (!row.employeeName) {
+      errors.push(`Line ${lineNo} has no name.`);
+      return;
+    }
+    if (row.email && !EMAIL_PATTERN.test(row.email)) {
+      errors.push(`Line ${lineNo} (${row.employeeName}): "${row.email}" is not a valid email.`);
+      return;
+    }
+    rows.push({
+      employeeName: row.employeeName,
+      employeeCode: row.employeeCode || "",
+      designation: row.designation || "",
+      department: row.department || "",
+      reportingHead: row.reportingHead || "",
+      email: row.email || "",
+      isManager: /^(y|yes|true|manager|1)$/i.test(row.isManager || ""),
+    });
+  });
   return { rows, errors };
+}
+
+// Indian financial year, April to March: in December 2026 this is "FY 2026-27".
+function currentFinancialYear(d = new Date()) {
+  const start = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+  return `FY ${start}\u2013${String((start + 1) % 100).padStart(2, "0")}`;
 }
 
 export default function Appraisals() {
@@ -134,10 +175,11 @@ export default function Appraisals() {
   const [cycleFilter, setCycleFilter] = useState("");
 
   const [showAdd, setShowAdd] = useState(false);
-  const [cycle, setCycle] = useState("FY 2025–26");
+  const [cycle, setCycle] = useState(currentFinancialYear());
   const [bulkText, setBulkText] = useState("");
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -181,20 +223,38 @@ export default function Appraisals() {
   const add = async () => {
     setAddError("");
     const { rows, errors } = parseBulk(bulkText);
-    if (errors.length) return setAddError(errors[0]);
+    if (errors.length) return setAddError(errors.join(" "));
     if (!rows.length) return setAddError("Add at least one person.");
     if (!cycle.trim()) return setAddError("Enter a review period.");
 
     setAdding(true);
     try {
-      await api.createAppraisals(cycle.trim(), rows);
+      const res = await api.createAppraisals(cycle.trim(), rows);
       setBulkText("");
       setShowAdd(false);
+      const made = res.appraisals?.length || 0;
+      const skipped = res.skipped || [];
+      setNotice(
+        `Added ${made} ${made === 1 ? "person" : "people"} to ${cycle.trim()}.` +
+          (skipped.length ? ` Skipped ${skipped.length} already in this period: ${skipped.join(", ")}.` : "")
+      );
       await load();
     } catch (e) {
       setAddError(e.message);
     } finally {
       setAdding(false);
+    }
+  };
+
+  const reopen = async (a) => {
+    const to = a.status === "reviewed" ? `${a.reportingHead || "the reporting head"} (to change the review)` : `${a.employeeName} (to edit their answers)`;
+    if (!window.confirm(`Send ${a.employeeName}'s appraisal back to ${to}? Everything filled in is kept.`)) return;
+    try {
+      await api.reopenAppraisal(a.id);
+      setNotice(`${a.employeeName}'s appraisal was sent back. Their link works for editing again.`);
+      await load();
+    } catch (e) {
+      setError(e.message);
     }
   };
 
@@ -229,6 +289,13 @@ export default function Appraisals() {
             environment variables, and deploy the latest <code>docs/apps-script/Code.gs</code> to the Sheet
             (Deploy → Manage deployments → Edit → New version).
           </div>
+        </div>
+      )}
+
+      {notice && (
+        <div style={{ ...card, background: "var(--success-soft)", borderColor: "var(--success)", color: "var(--success)", fontSize: 13.5, padding: "12px 18px", display: "flex", justifyContent: "space-between", gap: 12 }}>
+          <span>{notice}</span>
+          <button onClick={() => setNotice("")} style={{ background: "transparent", border: "none", cursor: "pointer", color: "inherit", fontSize: 16 }} aria-label="Dismiss">×</button>
         </div>
       )}
 
@@ -288,18 +355,19 @@ export default function Appraisals() {
             <input value={cycle} onChange={(e) => setCycle(e.target.value)} placeholder="FY 2025–26" style={input} />
           </div>
           <span style={label}>
-            One person per line: Name, Designation, Department, Reporting head, Email, Manager (yes/no)
+            One person per line: Name, Employee code, Designation, Department, Reporting head, Email, Manager (yes/no)
           </span>
           <textarea
             value={bulkText}
             onChange={(e) => setBulkText(e.target.value)}
             rows={7}
-            placeholder={"Priya Nair, HR Executive, HR, Madhvi Singh, priya@littlenap.in, no\nRohan Iyer, Production Lead, Plant, Aman Nagar Koti, rohan@littlenap.in, yes"}
+            placeholder={"Priya Nair, LN101, HR Executive, HR, Madhvi Singh, priya@littlenap.in, no\nRohan Iyer, LN102, Production Lead, Plant, Aman Nagar Koti, rohan@littlenap.in, yes"}
             style={{ ...input, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5, lineHeight: 1.7, resize: "vertical" }}
           />
           <div style={{ fontSize: 12.5, color: "var(--faint)", marginTop: 8, lineHeight: 1.6 }}>
-            You can paste straight from a spreadsheet. Only the name is required. Mark someone a manager and they also
-            get Form B on top of their KRAs and Form A.
+            You can paste straight from a spreadsheet - include its header row and the columns are matched by name, in
+            any order. Only the name is required. Mark someone a manager and they also get Form B on top of their KRAs
+            and Form A. Anyone already in this review period is skipped, so pasting the same list twice is safe.
           </div>
           {addError && <div style={{ fontSize: 13, color: "var(--rust)", marginTop: 10 }}>{addError}</div>}
           <div style={{ marginTop: 14 }}>
@@ -363,7 +431,16 @@ export default function Appraisals() {
                       <CopyLinkButton link={linkFor(a.reviewToken)}>Reviewer</CopyLinkButton>
                     </div>
                   </td>
-                  <td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    {(a.status === "submitted" || a.status === "reviewed") && (
+                      <button
+                        onClick={() => reopen(a)}
+                        title={a.status === "reviewed" ? "Send back to the reporting head" : "Send back to the employee"}
+                        style={{ ...ghostButton, padding: "4px 11px", fontSize: 12.5 }}
+                      >
+                        Reopen
+                      </button>
+                    )}
                     <button
                       onClick={() => remove(a)}
                       title="Remove"

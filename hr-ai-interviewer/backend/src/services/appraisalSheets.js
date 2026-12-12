@@ -21,7 +21,14 @@ async function postToAppsScript(body) {
       `Apps Script returned a non-JSON response (check the deployment is "Anyone" access): ${text.slice(0, 200)}`
     );
   }
-  if (!result.ok) throw new Error(`Apps Script call failed: ${result.error || "unknown error"}`);
+  if (!result.ok) {
+    const err = new Error(`Apps Script call failed: ${result.error || "unknown error"}`);
+    // "stale": the Sheet already holds a later status than this write (see Code.gs saveAppraisal).
+    // "too_large": the appraisal JSON is past what the Sheet's data cells can hold.
+    err.code = result.code;
+    err.userMessage = result.error;
+    throw err;
+  }
   return result;
 }
 
@@ -37,13 +44,16 @@ export function appraisalsConfigured() {
 // JSON column is what this app reads back to rebuild the form after a restart. Writing both means
 // HR never has to open the app to see where everyone is, and the app never has to parse the
 // human-readable columns back into scores.
-export async function saveAppraisalRow(appraisal) {
+// options.skipDetails     - a draft: don't rewrite the slow per-line detail tab.
+// options.allowStatusRegression - HR reopened it, so pending/submitted after submitted/reviewed is
+//                           intended. Without it the Sheet refuses any status that moves backwards.
+export async function saveAppraisalRow(appraisal, options = {}) {
   if (!configured()) {
     throw new Error(
       "APPS_SCRIPT_WEB_APP_URL is not set, so appraisals cannot be saved. Set it in the backend's environment variables (see README) before starting an appraisal cycle."
     );
   }
-  await postToAppsScript({ action: "saveAppraisal", appraisal });
+  await postToAppsScript({ action: "saveAppraisal", appraisal, options });
 }
 
 export async function listAppraisalRows() {
